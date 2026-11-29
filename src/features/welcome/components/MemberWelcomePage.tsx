@@ -20,6 +20,7 @@ import { extractAccessibleSections } from "../../../shared/navigation/extractAcc
 import { getMemberDisplayName } from "../../../shared/utils/userDisplayName";
 import { useUpcomingEventsForUser } from "../hooks/useUpcomingEventsForUser";
 import FailureState from "../../../shared/components/FailureState";
+import { useSectionNavigationIntent } from "../../../shared/navigation/useSectionNavigationIntent";
 
 export interface MemberWelcomePageProps {
   userData: UserData | null;
@@ -32,6 +33,7 @@ export default function MemberWelcomePage({
   userEmail,
   sectionsData,
 }: MemberWelcomePageProps) {
+  const sectionNavigationIntent = useSectionNavigationIntent();
   const displayName = getMemberDisplayName(userData, userEmail);
   const sections = useMemo(() => extractAccessibleSections(sectionsData), [sectionsData]);
   const {
@@ -92,6 +94,7 @@ export default function MemberWelcomePage({
             <Box component="li" key={event.id}>
               <Card variant="outlined">
                 <CardActionArea
+                  {...sectionNavigationIntent}
                   component={RouterLink}
                   to={memberEventPath(event.sectionId,event.id)}
                   state={sectionDetailLocationState(ROUTES.HOME)}
@@ -139,6 +142,7 @@ export default function MemberWelcomePage({
             <Box component="li" key={section.id}>
               <Card variant="outlined" sx={{ height: "100%" }}>
                 <CardActionArea
+                  {...sectionNavigationIntent}
                   component={RouterLink}
                   to={`/sections/${section.id}`}
                   state={sectionDetailLocationState(ROUTES.HOME)}
