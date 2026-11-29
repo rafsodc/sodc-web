@@ -1,5 +1,6 @@
 import { memberEventPath, sectionManagementPath, eventManagementPath, readMemberEventTab } from "./shared/navigation/sectionRoutes";
 import { preloadMemberEventPanel } from "./features/sections/components/memberEventPanels";
+import { loadSectionDetail } from "./features/sections/components/sectionDetailModule";
 import { signOutPrivateSession } from "./shared/appShell/sessionLifecycle";
 import { useEffect, useState, useCallback, useMemo, lazy, Suspense, type ReactElement } from "react";
 import { Box, Button, Typography, Snackbar, Alert, CircularProgress } from "@mui/material";
@@ -47,7 +48,7 @@ const PaymentReconciliationDashboard = lazy(() => import("./features/admin/compo
 const EmailTemplateSyncPage = lazy(() => import("./features/admin/components/EmailTemplateSyncPage"));
 const EmailDeliverySettingsPage = lazy(() => import("./features/admin/components/EmailDeliverySettingsPage"));
 const SectionsList = lazy(() => import("./features/sections/components/SectionsList"));
-const SectionDetail = lazy(() => import("./features/sections/components/SectionDetail"));
+const SectionDetail = lazy(loadSectionDetail);
 const MyPayments = lazy(() => import("./features/sections/components/MyPayments"));
 const MyBookings = lazy(() => import("./features/sections/components/MyBookings"));
 const AccountStatusMessage = lazy(() => import("./features/users/components/AccountStatusMessage"));

@@ -7,6 +7,7 @@ import {
 } from "@mui/material";
 import type { SectionType } from "@dataconnect/generated";
 import { getSectionTypeLabel } from "../../../shared/utils/sectionTypeLabels";
+import { useSectionNavigationIntent } from "../../../shared/navigation/useSectionNavigationIntent";
 
 export interface SectionListCardSection {
   id: string;
@@ -22,11 +23,13 @@ export interface SectionListCardProps {
 }
 
 export default function SectionListCard({ section, onSelect, href }: SectionListCardProps) {
+  const sectionNavigationIntent = useSectionNavigationIntent();
   const description = section.description?.trim() || "No description.";
 
   return (
     <Card variant="outlined" sx={{ height: "100%" }}>
       <CardActionArea
+        {...(href ? sectionNavigationIntent : {})}
         {...(href ? {component:RouterLink,to:href} : {onClick: () => onSelect(section.id)})}
         sx={{ height: "100%", textAlign: "left" }}
       >

@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Locator, type Page, type Route } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -83,6 +83,50 @@ async function actualTaskAsset() {
   return `/assets/${files[0]}`;
 }
 
+async function actualSectionAsset() {
+  const files = (await readdir(path.join(actualApp.directories.A, "assets")))
+    .filter(name => /^SectionDetail-.+\.js$/.test(name));
+  expect(files).toHaveLength(1);
+  return `/assets/${files[0]}`;
+}
+
+const sectionLink = (page: Page) => page.locator(`a[href="/sections/${fixture.sectionId}"]`).last();
+const privateReadOperations = (ledger: SyntheticTransportLedger) => ledger.synthetic
+  .filter(entry => entry.origin === "https://firebasedataconnect.googleapis.com" || entry.origin.endsWith(".cloudfunctions.net"))
+  .map(entry => entry.operation);
+const afterTwoFrames = (page: Page) => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+
+async function holdSectionAsset(page: Page, server: DeploymentServer, asset: string) {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  await page.route(server.url + asset, async route => {
+    requests++;
+    await held;
+    await route.continue();
+  });
+  return { release, requests: () => requests };
+}
+
+async function startSectionIntent(page: Page, link: Locator, intent: "hover" | "focus" | "pointer-down") {
+  if (intent === "hover") await link.hover();
+  else if (intent === "focus") {
+    // Browser focus and Enter exercise the keyboard path, including the
+    // production :focus-visible guard; no synthetic React event is invoked.
+    await link.focus();
+    await expect(link).toBeFocused();
+    expect(await link.evaluate(element => element.matches(":focus-visible"))).toBe(true);
+  } else {
+    const box = await link.boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await page.mouse.down();
+    // Cancel hover immediately so this path cannot pass merely because its
+    // dwell timer eventually fires while the button is held.
+    await page.mouse.move(0, 0);
+  }
+}
+
 for (const colorScheme of ["light", "dark"] as const) {
   test(`actual app keeps sign-in controls in the shared core in ${colorScheme} mode`, async ({ page }) => {
     await page.emulateMedia({ colorScheme });
@@ -126,8 +170,202 @@ async function openSyntheticMemberHome(context: BrowserContext, page: Page, serv
   await expect(page.getByRole("heading", { name: /^Welcome, Synthetic/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Your sections", exact: true })).toBeVisible();
   await expect(page.locator(`a[href="/sections/${fixture.sectionId}"]`).last()).toBeVisible();
+  await expect(page.locator(`a[href="/sections/${fixture.sectionId}/events/${fixture.eventId}"]`).first()).toBeVisible();
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
   return ledger;
 }
+
+for (const intent of ["hover", "focus", "pointer-down"] as const) {
+  test(`actual section ${intent} intent shares one pending import with navigation and does no private prefetch`, async ({ context, page }) => {
+    const server = await serverFor(actualApp);
+    const sectionAsset = await actualSectionAsset();
+    const held = await holdSectionAsset(page, server, sectionAsset);
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    try {
+      const ledger = await openSyntheticMemberHome(context, page, server);
+      const before = privateReadOperations(ledger);
+      await afterTwoFrames(page);
+      expect(held.requests()).toBe(0);
+      expect(server.requests.filter(request => request.pathname === sectionAsset)).toHaveLength(0);
+      const link = sectionLink(page);
+      await startSectionIntent(page, link, intent);
+      await expect.poll(held.requests).toBe(1);
+      await expect(page).toHaveURL(server.url + "/");
+      expect(privateReadOperations(ledger)).toEqual(before);
+      await expect(recoveryHeading(page)).toHaveCount(0);
+
+      if (intent === "focus") await link.press("Enter");
+      else if (intent === "pointer-down") {
+        await page.mouse.up();
+        await link.click();
+      }
+      else await link.click();
+      await expect(page).toHaveURL(`${server.url}/sections/${fixture.sectionId}`);
+      await afterTwoFrames(page);
+      expect(held.requests()).toBe(1);
+      expect(privateReadOperations(ledger)).toEqual(before);
+      held.release();
+      await expect(page.locator(".page-header").getByText(fixture.sectionName, { exact: true })).toBeVisible();
+      await expect(page.locator(`a[href="/sections/${fixture.sectionId}/events/${fixture.eventId}"]`).first()).toBeVisible();
+      expect(held.requests()).toBe(1);
+      expect(server.requests.filter(request => request.pathname === sectionAsset).map(request => request.status)).toEqual([200]);
+      expect(privateReadOperations(ledger)).toContain("getSectionForUser");
+      expect(ledger.blocked).toEqual([]);
+      expect(errors).toEqual([]);
+      expect(server.acceptedBusinessWrites).toBe(0);
+    } finally { held.release(); }
+  });
+}
+
+test("actual completed abandoned section intent imports code without navigation or private reads", async ({ context, page }) => {
+  const server = await serverFor(actualApp);
+  const sectionAsset = await actualSectionAsset();
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const ledger = await openSyntheticMemberHome(context, page, server);
+  const before = privateReadOperations(ledger);
+  expect(server.requests.filter(request => request.pathname === sectionAsset)).toHaveLength(0);
+  const loaded = page.waitForResponse(response => new URL(response.url()).pathname === sectionAsset);
+  await sectionLink(page).hover();
+  expect((await loaded).status()).toBe(200);
+  await page.mouse.move(0, 0);
+  // networkidle includes completion of the imported module's dependency graph.
+  await page.waitForLoadState("networkidle");
+  await afterTwoFrames(page);
+  await expect(page).toHaveURL(server.url + "/");
+  await expect(page.getByRole("heading", { name: /^Welcome, Synthetic/ })).toBeVisible();
+  expect(privateReadOperations(ledger)).toEqual(before);
+  expect(server.requests.filter(request => request.pathname === sectionAsset).map(request => request.status)).toEqual([200]);
+  await expect(recoveryHeading(page)).toHaveCount(0);
+  expect(ledger.blocked).toEqual([]);
+  expect(errors).toEqual([]);
+  expect(server.acceptedBusinessWrites).toBe(0);
+});
+
+test.describe("section navigation without hover", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  test("actual immediate touch navigation loads the section once", async ({ context, page }) => {
+    const server = await serverFor(actualApp);
+    const sectionAsset = await actualSectionAsset();
+    const ledger = await openSyntheticMemberHome(context, page, server);
+    expect(await page.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
+    expect(server.requests.filter(request => request.pathname === sectionAsset)).toHaveLength(0);
+    await sectionLink(page).tap();
+    await expect(page).toHaveURL(`${server.url}/sections/${fixture.sectionId}`);
+    await expect(page.locator(".page-header").getByText(fixture.sectionName, { exact: true })).toBeVisible();
+    await expect(page.locator(`a[href="/sections/${fixture.sectionId}/events/${fixture.eventId}"]`).first()).toBeVisible();
+    expect(server.requests.filter(request => request.pathname === sectionAsset).map(request => request.status)).toEqual([200]);
+    expect(ledger.blocked).toEqual([]);
+    expect(server.acceptedBusinessWrites).toBe(0);
+  });
+});
+
+test("a failed section intent stays silent until navigation requires explicit module reload", async ({ context, page }) => {
+  const server = await serverFor(actualApp);
+  const sectionAsset = await actualSectionAsset();
+  let loads = 0;
+  const errors: string[] = [];
+  page.on("load", () => { loads++; });
+  page.on("pageerror", error => errors.push(error.message));
+  const ledger = await openSyntheticMemberHome(context, page, server);
+  const before = privateReadOperations(ledger);
+  server.failAsset(sectionAsset);
+  const failed = page.waitForResponse(response => new URL(response.url()).pathname === sectionAsset);
+  await sectionLink(page).hover();
+  expect((await failed).status()).toBe(404);
+  await page.waitForLoadState("networkidle");
+  await afterTwoFrames(page);
+  await expect(page).toHaveURL(server.url + "/");
+  await expect(recoveryHeading(page)).toHaveCount(0);
+  expect(privateReadOperations(ledger)).toEqual(before);
+  expect(errors).toEqual([]);
+  expect(loads).toBe(1);
+  // Chromium may fetch the failed URL once for Vite's dependency preload and
+  // once for import(). Capture that bounded initial failure before navigation.
+  const failures = server.requests.filter(request => request.pathname === sectionAsset).map(request => request.status);
+  expect(failures.length).toBeGreaterThanOrEqual(1);
+  expect(failures.length).toBeLessThanOrEqual(2);
+  expect(failures).toEqual(Array(failures.length).fill(404));
+
+  // Making the URL available again must not turn click into an implicit retry.
+  server.failAsset(null);
+  await sectionLink(page).click();
+  await assertManualRecovery(page);
+  expect(new URL(page.url()).pathname).toBe(`/sections/${fixture.sectionId}`);
+  expect(server.requests.filter(request => request.pathname === sectionAsset).map(request => request.status)).toEqual(failures);
+  expect(privateReadOperations(ledger)).toEqual(before);
+  expect(loads).toBe(1);
+  await page.getByRole("button", { name: "Reload page", exact: true }).click();
+  await expect(page.locator(".page-header").getByText(fixture.sectionName, { exact: true })).toBeVisible();
+  expect(server.requests.filter(request => request.pathname === sectionAsset).map(request => request.status)).toEqual([...failures, 200]);
+  expect(loads).toBe(2);
+  expect(ledger.blocked).toEqual([]);
+  expect(server.acceptedBusinessWrites).toBe(0);
+});
+
+test("retiring the actual member session while the section import is held starts no private section work", async ({ context, page }) => {
+  const server = await serverFor(actualApp);
+  const sectionAsset = await actualSectionAsset();
+  const held = await holdSectionAsset(page, server, sectionAsset);
+  let importOutcome = "pending";
+  const retiringSnapshots: string[] = [];
+  page.on("console", message => {
+    if (message.text().startsWith("SODC_SECTION_RETIREMENT:")) retiringSnapshots.push(message.text().slice("SODC_SECTION_RETIREMENT:".length));
+  });
+  page.on("requestfinished", request => {
+    if (new URL(request.url()).pathname === sectionAsset) importOutcome = "completed";
+  });
+  page.on("requestfailed", request => {
+    if (new URL(request.url()).pathname === sectionAsset) importOutcome = "cancelled";
+  });
+  let restartRoute: Route | undefined;
+  // Keep the retiring document observable instead of letting a fresh document's
+  // intentionally re-seeded synthetic account hide an old-document regression.
+  await page.route(server.url + "/account", async route => {
+    if (route.request().isNavigationRequest()) restartRoute = route;
+    else await route.continue();
+  });
+  try {
+    const ledger = await openSyntheticMemberHome(context, page, server);
+    const before = privateReadOperations(ledger);
+    // Observe the old DOM before retirement. Playwright evaluation and locator
+    // calls can wait for a pending document navigation, so this native observer
+    // reports only clear/private markers throughout that otherwise hidden gap.
+    await page.evaluate(({ sectionName, eventTitle }) => {
+      let retiring = false;
+      new MutationObserver(() => {
+        const text = document.body.innerText;
+        if (text.includes("Account session ending")) retiring = true;
+        if (retiring) console.log(`SODC_SECTION_RETIREMENT:${text.includes(sectionName) || text.includes(eventTitle) ? "private" : "clear"}`);
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    }, fixture);
+    await sectionLink(page).hover();
+    await expect.poll(held.requests).toBe(1);
+    await page.getByRole("button", { name: "Account menu" }).click();
+    await page.getByRole("menuitem", { name: "Sign out", exact: true }).click({ noWaitAfter: true });
+    await expect.poll(() => Boolean(restartRoute)).toBe(true);
+    await expect.poll(() => retiringSnapshots).toContain("clear");
+    expect(retiringSnapshots).not.toContain("private");
+    held.release();
+    await expect.poll(() => importOutcome).not.toBe("pending");
+    expect(privateReadOperations(ledger)).toEqual(before);
+    expect(retiringSnapshots).not.toContain("private");
+    test.info().annotations.push({ type: "retired-import", description: importOutcome === "completed"
+      ? "The held chunk request completed while replacement was pending; no section work was observed."
+      : "The document replacement cancelled the held import; no completed-late claim is made." });
+    await restartRoute!.fulfill({ contentType: "text/html", body: "<!doctype html><title>Local signed out</title><h1>Local session ended</h1>" });
+    restartRoute = undefined;
+    await expect(page.getByRole("heading", { name: "Local session ended", exact: true })).toBeVisible();
+    expect(retiringSnapshots).not.toContain("private");
+    expect(privateReadOperations(ledger)).toEqual(before);
+    expect(ledger.blocked).toEqual([]);
+    expect(server.acceptedBusinessWrites).toBe(0);
+  } finally {
+    held.release();
+    await restartRoute?.abort();
+  }
+});
 
 test("actual member first use loads styled deferred event controls once", async ({ context, page }) => {
   await page.emulateMedia({ colorScheme: "light" });

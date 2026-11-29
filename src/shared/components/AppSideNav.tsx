@@ -3,6 +3,7 @@ import { Link as RouterLink } from "react-router-dom";
 import { ROUTES } from "../../constants";
 import type { NavigationLink } from "../navigation/buildNavigationLinks";
 import { drawerWidth } from "./appSideNavConstants";
+import { useSectionNavigationIntent } from "../navigation/useSectionNavigationIntent";
 
 const headerHeight = 64;
 
@@ -24,12 +25,15 @@ function NavList({
   links,
   pathname,
   onItemNavigate,
+  preloadSections = false,
 }: {
   title: string;
   links: NavigationLink[];
   pathname: string;
   onItemNavigate?: () => void;
+  preloadSections?: boolean;
 }) {
+  const sectionNavigationIntent = useSectionNavigationIntent();
   if (links.length === 0) {
     return null;
   }
@@ -42,6 +46,7 @@ function NavList({
       <List disablePadding>
         {links.map((link) => (
           <ListItemButton
+            {...(preloadSections ? sectionNavigationIntent : {})}
             key={`${title}-${link.to}-${link.label}`}
             component={RouterLink}
             to={link.to}
@@ -71,7 +76,7 @@ export function SideNavContent({
 }) {
   return (
     <Box sx={{ overflow: "auto", py: 1 }}>
-      <NavList title="Sections" links={sections} pathname={pathname} onItemNavigate={onItemNavigate} />
+      <NavList title="Sections" links={sections} pathname={pathname} onItemNavigate={onItemNavigate} preloadSections />
       {adminLinks.length > 0 && (
         <>
           <Divider />
