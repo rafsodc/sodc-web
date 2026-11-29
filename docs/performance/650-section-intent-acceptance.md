@@ -9,8 +9,8 @@ results remain historical and unchanged.
 
 A primary touch starts the section import before the browser knows whether the
 gesture will become a tap or a scroll. Cancelling the gesture cannot undo that
-download. The import promise is shared for the document, so later touches do not
-start the same import again. The synthetic comparison measured a 51,135-byte,
+download. The application loader shares one promise per document; separate unit
+tests verify that behavior. The synthetic comparison measured a 51,135-byte,
 12-asset section payload and only a 36 ms slow-profile touch click-to-ready
 improvement. That comparison did not measure abandoned touch scrolling.
 
@@ -46,6 +46,10 @@ scrolling and pointer cancellation, with no click, navigation, section mount,
 private data read or business write. The first swipe downloads the code once;
 after its complete asset graph settles, the second swipe starts no extra asset
 request and adds zero bytes.
+
+This is a network-transfer assertion. It can also pass when only the browser's
+module map deduplicates fetches. Separate [loader unit tests](../../src/features/sections/components/__tests__/sectionDetailModule.test.tsx)
+establish the application's shared-promise ownership.
 
 The local test server serves uncompressed bodies: it observed 12 new assets /
 166,943 encoded body bytes. This is a separate transport diagnostic, not a new
