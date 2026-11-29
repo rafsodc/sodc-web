@@ -245,6 +245,106 @@ test("actual completed abandoned section intent imports code without navigation 
 
 test.describe("section navigation without hover", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  test("actual abandoned touch scroll on a Home section card imports code once without navigation or private reads", async ({ context, page }) => {
+    // The single-section fixture fits the taller mobile viewport. A compact
+    // phone viewport gives the unchanged production Home real scroll overflow.
+    const viewport = { width: 390, height: 600 };
+    await page.setViewportSize(viewport);
+    const server = await serverFor(actualApp);
+    const sectionAsset = await actualSectionAsset();
+    const errors: string[] = [];
+    const observations: string[] = [];
+    const marker = "SODC_SECTION_TOUCH_SCROLL:";
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => {
+      if (message.text().startsWith(marker)) observations.push(message.text().slice(marker.length));
+    });
+    const ledger = await openSyntheticMemberHome(context, page, server);
+    await page.waitForLoadState("networkidle");
+    const before = privateReadOperations(ledger);
+    expect(await page.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeGreaterThan(20);
+    expect(server.requests.filter(request => request.pathname === sectionAsset)).toHaveLength(0);
+    await page.evaluate(({ marker, sectionId, sectionName }) => {
+      const card = [...document.querySelectorAll(`main a[href="/sections/${sectionId}"]`)].at(-1)!;
+      card.addEventListener("pointerdown", event => {
+        const pointer = event as PointerEvent;
+        if (pointer.isTrusted && pointer.isPrimary && pointer.pointerType === "touch") console.log(marker + "touch-start");
+      });
+      card.addEventListener("pointercancel", event => {
+        if (event.isTrusted) console.log(marker + "pointer-cancel");
+      });
+      document.addEventListener("click", event => {
+        if (event.isTrusted) console.log(marker + "click");
+      }, true);
+      new MutationObserver(() => {
+        if ([...document.querySelectorAll(".page-header")].some(element => element.textContent?.includes(sectionName))) {
+          console.log(marker + "section-mounted");
+        }
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    }, { marker, sectionId: fixture.sectionId, sectionName: fixture.sectionName });
+    const cdp = await context.newCDPSession(page);
+    const scrolls: Array<{ before: number; after: number }> = [];
+    const assetSnapshots: Array<Array<{ pathname: string; encodedBodySize: number }>> = [];
+    const requestSnapshots: Array<Array<{ pathname: string; status: number }>> = [];
+    const measurementStart = await page.evaluate(() => performance.now());
+    try {
+      for (let swipe = 0; swipe < 2; swipe++) {
+        // Reset only the starting position. Each measured movement comes from
+        // trusted browser touch input beginning on the real production card.
+        await page.evaluate(() => window.scrollTo(0, 0));
+        const link = sectionLink(page);
+        await link.scrollIntoViewIfNeeded();
+        await afterTwoFrames(page);
+        const box = await link.boundingBox();
+        expect(box).not.toBeNull();
+        const x = box!.x + box!.width / 2;
+        const y = box!.y + box!.height / 2;
+        expect(y).toBeGreaterThan(200);
+        expect(y).toBeLessThan(viewport.height);
+        const beforeScroll = await page.evaluate(() => window.scrollY);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
+        for (const distance of [8, 24, 60, 100, 150, 200]) {
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - distance, id: 1 }] });
+          await afterTwoFrames(page);
+        }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(beforeScroll + 20);
+        scrolls.push({ before: beforeScroll, after: await page.evaluate(() => window.scrollY) });
+        await page.waitForLoadState("networkidle");
+        await afterTwoFrames(page);
+        await expect.poll(() => observations.filter(value => value === "touch-start").length).toBe(swipe + 1);
+        expect(observations.filter(value => value === "pointer-cancel")).toHaveLength(swipe + 1);
+        expect(observations).not.toContain("click");
+        expect(observations).not.toContain("section-mounted");
+        await expect(page).toHaveURL(server.url + "/");
+        await expect(page.getByRole("heading", { name: /^Welcome, Synthetic/ })).toBeVisible();
+        await expect(page.locator(".page-header").getByText(fixture.sectionName, { exact: true })).toHaveCount(0);
+        expect(privateReadOperations(ledger)).toEqual(before);
+        expect(server.requests.filter(request => request.pathname === sectionAsset).map(request => request.status)).toEqual([200]);
+        expect(ledger.blocked).toEqual([]);
+        expect(errors).toEqual([]);
+        expect(server.acceptedBusinessWrites).toBe(0);
+        assetSnapshots.push(await page.evaluate(measurementStart => performance.getEntriesByType("resource")
+          .map(entry => entry as PerformanceResourceTiming)
+          .filter(entry => entry.startTime >= measurementStart && new URL(entry.name).pathname.startsWith("/assets/"))
+          .map(entry => ({ pathname: new URL(entry.name).pathname, encodedBodySize: entry.encodedBodySize })), measurementStart));
+        requestSnapshots.push(server.requests.filter(request => request.pathname.startsWith("/assets/"))
+          .map(({ pathname, status }) => ({ pathname, status })));
+        if (swipe === 1) {
+          expect(requestSnapshots[1]).toEqual(requestSnapshots[0]);
+          expect(assetSnapshots[1]).toEqual(assetSnapshots[0]);
+        }
+      }
+      const assets = assetSnapshots[0];
+      expect(assets.filter(asset => asset.pathname === sectionAsset)).toHaveLength(1);
+      expect(assets.find(asset => asset.pathname === sectionAsset)!.encodedBodySize).toBeGreaterThan(0);
+      await test.info().attach("abandoned-touch-scroll-assets", { contentType: "application/json", body: JSON.stringify({
+        scope: "New asset response bodies during two abandoned touch scrolls; local server uses no compression. No latency or field-transfer claim.",
+        viewport, scrolls, observations, assets, encodedBodyBytesAfterEachSwipe: assetSnapshots.map(snapshot => snapshot.reduce((sum, asset) => sum + asset.encodedBodySize, 0)),
+      }, null, 2) });
+    } finally { await cdp.detach(); }
+  });
   test("actual immediate touch navigation loads the section once", async ({ context, page }) => {
     const server = await serverFor(actualApp);
     const sectionAsset = await actualSectionAsset();

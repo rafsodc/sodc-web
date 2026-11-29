@@ -12,6 +12,11 @@ immediately. The import loads code; section authorization and content reads
 remain navigation work. It is attached to Home section/upcoming-event cards,
 section navigation and section list cards.
 
+The [Dev acceptance checklist](650-section-intent-acceptance.md) records the
+review follow-ups, including abandoned touch scrolling and the earlier failure
+window created by speculative imports. These remain release gates rather than
+results established by the settled-Home timing cohort.
+
 ## Reproduce
 
 Use Node 24, the committed lockfile, `npm ci`, and the Chromium version expected
