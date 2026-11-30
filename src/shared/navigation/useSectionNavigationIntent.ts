@@ -26,6 +26,9 @@ export function useSectionNavigationIntent() {
   }, [preload]);
   const onPointerDown = useCallback((event: PointerEvent<HTMLElement>) => {
     cancelHover();
+    // A touch may become a scroll. Leave the code load to activation instead
+    // of downloading it for an abandoned gesture.
+    if (event.pointerType === "touch") return;
     if (event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       preload();
     }

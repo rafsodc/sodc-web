@@ -72,6 +72,7 @@ const queries = {
   GetCurrentUser: () => ({ user }),
   GetSectionsForUser: () => ({ user: { id: fixture.uid, membershipStatus: 'REGULAR',
     userGroups: [{ userGroup: { ...group, purposeLinks: [{ purposes: ['ACCESS', 'MODERATOR'], section }] } }] }, allUserGroups: [] }),
+  ListSections: () => ({ sections: [section] }),
   GetUserAccessGroups: () => ({ user: { id: fixture.uid, userGroups: [{ userGroup: group }] } }),
   GetEventsForSection: () => ({ section: { id: fixture.sectionId, events: [event] } }),
   GetEventById: () => ({ event }),

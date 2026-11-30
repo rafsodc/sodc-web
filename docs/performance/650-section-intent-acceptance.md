@@ -1,18 +1,23 @@
 # Section intent preload: Dev acceptance (#650)
 
-These are release gates for the section intent change, following the independent
-review of PR #752. They do not record live acceptance. The original
+These are release gates for the section intent change and its touch follow-up,
+following the independent review of PR #752. The Dev observations below concern
+the original #752 build; the follow-up still needs its own Dev recheck. The original
 [320-sample comparison](650-section-intent-preload.md) and its source-bound
 results remain historical and unchanged.
 
 ## Design costs to assess
 
-A primary touch starts the section import before the browser knows whether the
-gesture will become a tap or a scroll. Cancelling the gesture cannot undo that
-download. The application loader shares one promise per document; separate unit
-tests verify that behavior. The synthetic comparison measured a 51,135-byte,
-12-asset section payload and only a 36 ms slow-profile touch click-to-ready
-improvement. That comparison did not measure abandoned touch scrolling.
+The touch follow-up leaves section code unloaded during a touch gesture. It
+cancels any pending hover timer, ignores touch hover, and lets normal tap
+navigation load the route. Mouse/pen hover and primary presses, and
+keyboard-visible focus, retain code preloading. The application loader shares
+one promise per document; separate unit tests verify that behavior.
+
+The original #752 synthetic comparison measured a 51,135-byte, 12-asset section
+payload and only a 36 ms slow-profile touch click-to-ready improvement. That
+comparison did not measure abandoned touch scrolling and does not establish a
+performance gain for the follow-up.
 
 An import failure during abandoned hover or focus is retained. Navigating later
 uses the existing manual reload recovery even if the network has recovered.
@@ -37,24 +42,54 @@ Actual late module evaluation after session retirement remains unproved. A
 completed or cancelled resource request does not close that runtime evidence
 gap, and no holdable Auth sign-out response is assumed.
 
+## Dev observations and touch decision (30 November 2026)
+
+On the original #752 Dev build, an abandoned Home intent downloaded 12 assets:
+44,410 compressed body bytes and 48,010 ResourceTiming transfer bytes. From the
+Sections list, which already had shared assets, a controlled touch-down added
+6 assets, 10,016 compressed body bytes and 11,816 ResourceTiming transfer bytes.
+Repeated intent added no transfers or section reads. The user reported that
+physical-phone swipes on both cards scrolled without opening a section.
+
+The decision is to remove touch-down speculation before Production: the small
+measured touch head start does not justify downloading code for a scroll. The
+original timing cohort and its results are unchanged. Hover/focus preload and
+explicit manual Reload recovery are retained.
+
+Early-intent transfer began after initial Home DOM readiness and overlapped an
+unfinished upcoming-events read. The sequential single samples do not establish
+a causal performance effect. The old pending request's outcome after logout
+was UNKNOWN, and late module evaluation after retirement remains unproved.
+Only an administrator session was observed; no ordinary-member UID swap was
+performed. Temporary raw diagnostic files were unavailable at finalization;
+the live figures were retained from the session observations, rather than a
+rehashable raw trace. These limits remain part of the acceptance record.
+
 ## Automated touch-scroll regression
 
-The actual production-build browser suite now includes two trusted touch swipes
-starting on the Home section card. A 390×600 mobile viewport provides natural
-overflow; the unchanged fixture Home fits at 390×844. The test requires actual
-scrolling and pointer cancellation, with no click, navigation, section mount,
-private data read or business write. The first swipe downloads the code once;
-after its complete asset graph settles, the second swipe starts no extra asset
-request and adds zero bytes.
+The production-build browser suite exercises two trusted touch swipes starting
+on the Home section card. Its 390×600 mobile viewport provides natural overflow.
+The follow-up requires actual scrolling and pointer cancellation, with no click,
+navigation, section mount, private data read, business write or new asset
+request. Both the first and repeated swipe must add zero transfer bytes.
 
-This is a network-transfer assertion. It can also pass when only the browser's
-module map deduplicates fetches. Separate [loader unit tests](../../src/features/sections/components/__tests__/sectionDetailModule.test.tsx)
-establish the application's shared-promise ownership.
+The unchanged one-card Sections-list fixture fits a normal phone viewport, so a
+separate test uses trusted touch-start and touch-cancel on its card, waits beyond
+the hover delay, and checks zero new assets or private reads. It then taps the
+card and requires normal navigation and one section-code request. This is a
+cancellation test, not evidence of list scrolling; real-device Dev swipes on
+both pages remain a follow-up release gate.
 
-The local test server serves uncompressed bodies: it observed 12 new assets /
-166,943 encoded body bytes. This is a separate transport diagnostic, not a new
-measurement of the original gzip cohort's 51,135-byte cost or touch latency. All
-21 production-browser tests pass. Real-device Dev acceptance remains pending.
+These are network-transfer assertions. Separate
+[loader unit tests](../../src/features/sections/components/__tests__/sectionDetailModule.test.tsx)
+establish the application's shared-promise ownership for hover/focus and normal
+route loading.
+
+The original #752 regression observed 12 new assets / 166,943 uncompressed body
+bytes on its local server. That historical diagnostic established the cost
+which the follow-up now prevents; it is not a new measurement of the original
+gzip cohort's 51,135-byte cost or touch latency. The changed behavior still
+needs a Dev recheck before Production.
 
 ## Checks before Production
 
@@ -72,9 +107,10 @@ booking, save, payment or email request as part of these checks.
   cohort's paired click-to-ready result was 19 ms later.
 - **Abandoned touch scroll:** start a real scroll on a Home section card and a
   sections-list card. Confirm the page scrolls without navigating or reading
-  section data. Record unused asset requests/bytes and repeat the gesture to
-  check reuse. Assess whether the touch benefit justifies this cost before
-  Production; the review verdict does not itself accept that product trade-off.
+  section data. Neither the first nor repeated gesture should request section
+  code or add unused asset bytes. Then tap the card and confirm the route loads
+  normally. Record this against the follow-up's deployed revision; the original
+  #752 Dev observations do not validate the changed behavior.
 - **Abandoned hover:** compare a brief pass with a deliberate hover that is then
   abandoned. Record downloads and confirm no navigation or section data read.
 - **Mobile and keyboard:** exercise the Home event/section cards, sections list

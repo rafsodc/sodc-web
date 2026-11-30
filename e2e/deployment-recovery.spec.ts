@@ -245,7 +245,7 @@ test("actual completed abandoned section intent imports code without navigation 
 
 test.describe("section navigation without hover", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
-  test("actual abandoned touch scroll on a Home section card imports code once without navigation or private reads", async ({ context, page }) => {
+  test("actual abandoned touch scroll on a Home section card downloads no code and does no navigation or private reads", async ({ context, page }) => {
     // The single-section fixture fits the taller mobile viewport. A compact
     // phone viewport gives the unchanged production Home real scroll overflow.
     const viewport = { width: 390, height: 600 };
@@ -262,6 +262,8 @@ test.describe("section navigation without hover", () => {
     const ledger = await openSyntheticMemberHome(context, page, server);
     await page.waitForLoadState("networkidle");
     const before = privateReadOperations(ledger);
+    const requestsBefore = server.requests.filter(request => request.pathname.startsWith("/assets/"))
+      .map(({ pathname, status }) => ({ pathname, status }));
     expect(await page.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeGreaterThan(20);
     expect(server.requests.filter(request => request.pathname === sectionAsset)).toHaveLength(0);
@@ -321,7 +323,7 @@ test.describe("section navigation without hover", () => {
         await expect(page.getByRole("heading", { name: /^Welcome, Synthetic/ })).toBeVisible();
         await expect(page.locator(".page-header").getByText(fixture.sectionName, { exact: true })).toHaveCount(0);
         expect(privateReadOperations(ledger)).toEqual(before);
-        expect(server.requests.filter(request => request.pathname === sectionAsset).map(request => request.status)).toEqual([200]);
+        expect(server.requests.filter(request => request.pathname === sectionAsset)).toHaveLength(0);
         expect(ledger.blocked).toEqual([]);
         expect(errors).toEqual([]);
         expect(server.acceptedBusinessWrites).toBe(0);
@@ -331,18 +333,96 @@ test.describe("section navigation without hover", () => {
           .map(entry => ({ pathname: new URL(entry.name).pathname, encodedBodySize: entry.encodedBodySize })), measurementStart));
         requestSnapshots.push(server.requests.filter(request => request.pathname.startsWith("/assets/"))
           .map(({ pathname, status }) => ({ pathname, status })));
+        // Both the server request ledger and ResourceTiming must remain empty
+        // beyond the settled page baseline, including deferred dependencies.
+        expect(requestSnapshots[swipe]).toEqual(requestsBefore);
+        expect(assetSnapshots[swipe]).toEqual([]);
         if (swipe === 1) {
           expect(requestSnapshots[1]).toEqual(requestSnapshots[0]);
           expect(assetSnapshots[1]).toEqual(assetSnapshots[0]);
         }
       }
       const assets = assetSnapshots[0];
-      expect(assets.filter(asset => asset.pathname === sectionAsset)).toHaveLength(1);
-      expect(assets.find(asset => asset.pathname === sectionAsset)!.encodedBodySize).toBeGreaterThan(0);
+      expect(assets).toEqual([]);
       await test.info().attach("abandoned-touch-scroll-assets", { contentType: "application/json", body: JSON.stringify({
-        scope: "New asset response bodies during two abandoned touch scrolls; local server uses no compression. No latency or field-transfer claim.",
+        scope: "Zero new asset requests or response bodies during two abandoned touch scrolls after the page settled. No latency or field-transfer claim.",
         viewport, scrolls, observations, assets, encodedBodyBytesAfterEachSwipe: assetSnapshots.map(snapshot => snapshot.reduce((sum, asset) => sum + asset.encodedBodySize, 0)),
       }, null, 2) });
+    } finally { await cdp.detach(); }
+  });
+  test("a cancelled trusted touch on a Sections-list card downloads no code, and a later tap still opens it once", async ({ context, page }) => {
+    const server = await serverFor(actualApp);
+    const sectionAsset = await actualSectionAsset();
+    const errors: string[] = [];
+    const observations: string[] = [];
+    const marker = "SODC_SECTION_LIST_TOUCH:";
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => {
+      if (message.text().startsWith(marker)) observations.push(message.text().slice(marker.length));
+    });
+    const ledger = await openSyntheticMemberHome(context, page, server);
+    await page.getByRole("link", { name: "Browse all sections", exact: true }).click();
+    await expect(page).toHaveURL(server.url + "/sections");
+    await expect(page.getByRole("heading", { name: "Sections", exact: true })).toBeVisible();
+    const link = page.getByRole("main").locator(`a[href="/sections/${fixture.sectionId}"]:has(.MuiCardContent-root)`);
+    await expect(link).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    const before = privateReadOperations(ledger);
+    const requestsBefore = server.requests.filter(request => request.pathname.startsWith("/assets/"))
+      .map(({ pathname, status }) => ({ pathname, status }));
+    expect(server.requests.filter(request => request.pathname === sectionAsset)).toHaveLength(0);
+    await page.evaluate(({ marker, sectionId }) => {
+      const card = [...document.querySelectorAll(`main a[href="/sections/${sectionId}"]`)].at(-1)!;
+      for (const type of ["pointerdown", "pointercancel", "click"]) {
+        card.addEventListener(type, event => {
+          if (!event.isTrusted) return;
+          if (type === "pointerdown") {
+            const pointer = event as PointerEvent;
+            if (!pointer.isPrimary || pointer.pointerType !== "touch") return;
+          }
+          console.log(marker + type);
+        });
+      }
+    }, { marker, sectionId: fixture.sectionId });
+    await link.scrollIntoViewIfNeeded();
+    const box = await link.boundingBox();
+    expect(box).not.toBeNull();
+    const measurementStart = await page.evaluate(() => performance.now());
+    const cdp = await context.newCDPSession(page);
+    try {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box!.x + box!.width / 2, y: box!.y + box!.height / 2, id: 1 }] });
+      await expect.poll(() => observations).toEqual(["pointerdown"]);
+      // Hold beyond the hover dwell before cancellation, so an accidental
+      // touch-derived hover timer cannot be hidden by the cancel handler.
+      await page.waitForTimeout(150);
+      expect(server.requests.filter(request => request.pathname === sectionAsset)).toHaveLength(0);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+      await expect.poll(() => observations).toEqual(["pointerdown", "pointercancel"]);
+      await page.waitForLoadState("networkidle");
+      await afterTwoFrames(page);
+      await expect(page).toHaveURL(server.url + "/sections");
+      await expect(page.locator(".page-header").getByText(fixture.sectionName, { exact: true })).toHaveCount(0);
+      expect(privateReadOperations(ledger)).toEqual(before);
+      expect(server.requests.filter(request => request.pathname.startsWith("/assets/"))
+        .map(({ pathname, status }) => ({ pathname, status }))).toEqual(requestsBefore);
+      const assets = await page.evaluate(measurementStart => performance.getEntriesByType("resource")
+        .map(entry => entry as PerformanceResourceTiming)
+        .filter(entry => entry.startTime >= measurementStart && new URL(entry.name).pathname.startsWith("/assets/"))
+        .map(entry => ({ pathname: new URL(entry.name).pathname, encodedBodySize: entry.encodedBodySize })), measurementStart);
+      expect(assets).toEqual([]);
+      expect(observations).toEqual(["pointerdown", "pointercancel"]);
+      expect(ledger.blocked).toEqual([]);
+      expect(errors).toEqual([]);
+      expect(server.acceptedBusinessWrites).toBe(0);
+
+      await link.tap();
+      await expect(page).toHaveURL(`${server.url}/sections/${fixture.sectionId}`);
+      await expect(page.locator(".page-header").getByText(fixture.sectionName, { exact: true })).toBeVisible();
+      expect(server.requests.filter(request => request.pathname === sectionAsset).map(request => request.status)).toEqual([200]);
+      expect(privateReadOperations(ledger)).toContain("getSectionForUser");
+      expect(ledger.blocked).toEqual([]);
+      expect(errors).toEqual([]);
+      expect(server.acceptedBusinessWrites).toBe(0);
     } finally { await cdp.detach(); }
   });
   test("actual immediate touch navigation loads the section once", async ({ context, page }) => {
