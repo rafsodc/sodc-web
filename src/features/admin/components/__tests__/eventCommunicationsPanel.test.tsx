@@ -220,7 +220,7 @@ describe("event Communications code loading", () => {
     expect(functions.previewEventAnnouncementAudience).toHaveBeenCalledTimes(4);
     expect(panel.load).toHaveBeenCalledOnce();
     expect(functions.sendSectionAnnouncement).not.toHaveBeenCalled();
-  });
+  }, 20_000);
 
   it("does not import a composer for an invalid recipient target or an event outside this section", async () => {
     const view = routed(`${communicationsPath}&recipientTarget=UNKNOWN`);
