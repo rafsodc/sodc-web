@@ -78,7 +78,7 @@ async function finishImport() {
 }
 
 beforeEach(async () => {
-  // A fresh module models a fresh document, including React.lazy's retained import result.
+  // A fresh module models a fresh document, including the retained public-module cache.
   vi.resetModules();
   vi.clearAllMocks();
   const pending = new Promise<typeof import("../SendAnnouncementPage")>((resolve, reject) => { resolvePanel = resolve; rejectPanel = reject; });
@@ -160,6 +160,66 @@ describe("event Communications code loading", () => {
     expect(functions.previewEventAnnouncementAudience).toHaveBeenCalledExactlyOnceWith("section-1", second.id, expect.objectContaining({ paymentState: "PAID" }), "BOOKERS");
     expect(functions.sendSectionAnnouncement).not.toHaveBeenCalled();
     expect(panel.load).toHaveBeenCalledOnce();
+  });
+
+  it("reuses warm code across events without sharing composer props, audiences or retained drafts", async () => {
+    const user = userEvent.setup();
+    const second = { ...event, id: "event-2", title: "Second dinner" };
+    const firstPath = `${eventPath}?task=announcement&recipientTarget=BOOKERS&audience.paymentState=UNPAID`;
+    const secondPath = "/sections/section-1/manage/events/event-2?task=announcement&recipientTarget=ATTENDEES&audience.paymentState=PAID&audience.audience=GUEST";
+    const { emptyEventAttendeeTicketFilters } = await import("../../utils/bookingApprovalsAdmin");
+    const firstFilters = { ...emptyEventAttendeeTicketFilters, paymentState: "UNPAID", attendeeName: "First audience draft" };
+    const secondFilters = { ...emptyEventAttendeeTicketFilters, paymentState: "PAID", audience: "GUEST", attendeeName: "Second audience draft" };
+    vi.mocked(hooks.useGetEventsForSection).mockReturnValue(dataConnectQueryResult({ data: { section: { id: "section-1", events: [event, second] } } }) as never);
+    vi.mocked(functions.previewEventAnnouncementAudience).mockImplementation(async (_sectionId, eventId, _filters, target) => ({
+      eventTitle: eventId === event.id ? event.title : second.title,
+      recipients: [], matchedTicketCount: 0, skipped: [], ...(target ? { recipientTarget: target } : {}),
+    } as never));
+    const visit = async (current: typeof event, path: string) => {
+      vi.mocked(hooks.useGetEventById).mockReturnValue(dataConnectQueryResult({ data: { event: current } }) as never);
+      await act(async () => navigate(path));
+    };
+    const preview = async (title: string) => {
+      await user.click(screen.getByRole("button", { name: "Preview recipients" }));
+      // This title comes from the composer's audience response, not the workspace header.
+      expect(await screen.findByText(new RegExp(`${title}: 0 matching tickets`))).toBeInTheDocument();
+    };
+
+    routed(firstPath);
+    await finishImport();
+    await screen.findByRole("heading", { name: "Booking owners" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Attendee name" }), { target: { value: firstFilters.attendeeName } });
+    await preview(event.title);
+    expect(functions.previewEventAnnouncementAudience).toHaveBeenNthCalledWith(1, "section-1", event.id, firstFilters, "BOOKERS");
+
+    // The module is already ready before this navigation; no import is pending.
+    await visit(second, secondPath);
+    expect(await screen.findByRole("heading", { name: "Event attendees" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Booking owners" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Attendee name" })).toHaveValue("");
+    expect(screen.getByRole("combobox", { name: "Payment" })).toHaveTextContent("Paid");
+    expect(screen.getByRole("combobox", { name: "Audience" })).toHaveTextContent("Guest");
+    fireEvent.change(screen.getByRole("textbox", { name: "Attendee name" }), { target: { value: secondFilters.attendeeName } });
+    await preview(second.title);
+    expect(functions.previewEventAnnouncementAudience).toHaveBeenNthCalledWith(2, "section-1", second.id, secondFilters);
+
+    await visit(event, firstPath);
+    expect(await screen.findByRole("heading", { name: "Booking owners" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Attendee name" })).toHaveValue(firstFilters.attendeeName);
+    expect(screen.getByRole("combobox", { name: "Payment" })).toHaveTextContent("Unpaid");
+    await preview(event.title);
+    expect(functions.previewEventAnnouncementAudience).toHaveBeenNthCalledWith(3, "section-1", event.id, firstFilters, "BOOKERS");
+
+    await visit(second, secondPath);
+    expect(await screen.findByRole("heading", { name: "Event attendees" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Attendee name" })).toHaveValue(secondFilters.attendeeName);
+    expect(screen.getByRole("combobox", { name: "Payment" })).toHaveTextContent("Paid");
+    expect(screen.getByRole("combobox", { name: "Audience" })).toHaveTextContent("Guest");
+    await preview(second.title);
+    expect(functions.previewEventAnnouncementAudience).toHaveBeenNthCalledWith(4, "section-1", second.id, secondFilters);
+    expect(functions.previewEventAnnouncementAudience).toHaveBeenCalledTimes(4);
+    expect(panel.load).toHaveBeenCalledOnce();
+    expect(functions.sendSectionAnnouncement).not.toHaveBeenCalled();
   });
 
   it("does not import a composer for an invalid recipient target or an event outside this section", async () => {

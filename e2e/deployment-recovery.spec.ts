@@ -161,6 +161,133 @@ test("actual event Communications loads only on first use and keeps drafts acros
   expect(server.acceptedBusinessWrites).toBe(0);
 });
 
+test("an already-loaded actual Communications module uses each event's current audience and isolated draft across A to B to A", async ({ context, page }) => {
+  const server = await serverFor(actualApp);
+  const composer = await actualCommunicationsAsset();
+  const ledger = await openSyntheticAdminEvent(context, page, server);
+  const secondEventId = "66666666-6666-4666-8666-666666666666";
+  const baseEvent = {
+    section: { id: fixture.sectionId }, location: "Synthetic venue", guestOfHonour: null, sponsors: null,
+    details: "Invented local cached-module regression fixture.",
+    startDateTime: "2030-06-01T12:00:00.000Z", endDateTime: "2030-06-01T18:00:00.000Z",
+    bookingStartDateTime: "2020-01-01T00:00:00.000Z", bookingEndDateTime: "2030-05-31T23:00:00.000Z",
+    maxGuestsWithoutModeratorApproval: 2, updatedAt: "2026-01-01T12:00:00.000Z", ticketTypes: [],
+  };
+  const events = [
+    { ...baseEvent, id: fixture.eventId, title: fixture.eventTitle },
+    { ...baseEvent, id: secondEventId, title: "Synthetic second communications event" },
+  ];
+  const previews: Array<{ sectionId: string; eventAudience: { eventId: string; filters: Record<string, string>; recipientTarget?: "BOOKERS" } }> = [];
+  const functionsOrigin = "https://europe-west2-demo-sodc-deployment-recovery.cloudfunctions.net";
+  const queryUrl = "https://firebasedataconnect.googleapis.com/v1/projects/demo-sodc-deployment-recovery/locations/europe-west2/services/sodc-web-service/connectors/api:executeQuery";
+  // This adapter extends only this test's invented data. The real SDK and
+  // QueryClient still execute every read; no callable or component is mocked.
+  await context.route("**/*", async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.username || url.password || url.port) { await route.fallback(); return; }
+    let operation: string | undefined;
+    let result: unknown;
+    const reply = async () => {
+      ledger.synthetic.push({ method: request.method(), origin: url.origin, path: url.pathname, operation: operation! });
+      await route.fulfill({ contentType: "application/json", headers: { "access-control-allow-origin": "*", "cache-control": "no-store" }, body: JSON.stringify({ data: result }) });
+    };
+    const refuse = async () => {
+      ledger.blocked.push({ method: request.method(), origin: url.origin, path: url.pathname, operation: operation!, reason: "unexpected-two-event-read" });
+      await route.abort("blockedbyclient");
+    };
+    if (url.origin + url.pathname === queryUrl && request.method() === "POST") {
+      const body = request.postDataJSON();
+      operation = body.operationName;
+      if (url.searchParams.getAll("key").length > 1 || [...url.searchParams].some(([key, value]) => key !== "key" || value !== "demo-deployment-recovery")) { await refuse(); return; }
+      if (operation === "GetEventsForSection") {
+        if (JSON.stringify(body.variables) !== JSON.stringify({ sectionId: fixture.sectionId })) { await refuse(); return; }
+        result = { section: { id: fixture.sectionId, events } };
+      } else if (operation === "GetEventById" || operation === "ListEventBookingsForAdmin") {
+        const key = operation === "GetEventById" ? "id" : "eventId";
+        const event = events.find(item => item.id === body.variables?.[key]);
+        if (!event || Object.keys(body.variables).length !== 1) { await refuse(); return; }
+        result = { event: operation === "GetEventById" ? event : { id: event.id, bookings: [] } };
+      } else { await route.fallback(); return; }
+      await reply(); return;
+    }
+    if (url.origin === functionsOrigin && request.method() === "POST") {
+      operation = url.pathname.slice(1);
+      const data = request.postDataJSON().data;
+      if (operation === "getOrganiserGuestList") {
+        const event = events.find(item => item.id === data?.eventId);
+        if (!event || Object.keys(data).length !== 1) { await refuse(); return; }
+        result = { event: { id: event.id, title: event.title, bookingEndDateTime: event.bookingEndDateTime }, ticketTypes: [], guests: [] };
+      } else if (operation === "previewEventAnnouncementAudience") {
+        const audience = data?.eventAudience;
+        const event = events.find(item => item.id === audience?.eventId);
+        const filterKeys = ["attendeeName", "rank", "membershipStatus", "audience", "ticketType", "includesDinner", "includesSymposium", "accommodationRequested", "approvalStatus", "paymentState"];
+        if (data?.sectionId !== fixture.sectionId || Object.keys(data).length !== 2 || !event ||
+          !audience.filters || Object.keys(audience.filters).sort().join() !== [...filterKeys].sort().join() ||
+          Object.values(audience.filters).some(value => typeof value !== "string") ||
+          (audience.recipientTarget !== undefined && audience.recipientTarget !== "BOOKERS") ||
+          Object.keys(audience).some(key => !["eventId", "filters", "recipientTarget"].includes(key))) { await refuse(); return; }
+        previews.push(data);
+        result = { eventTitle: event.title, fingerprint: `synthetic-${event.id}`, matchedTicketCount: 1,
+          ...(audience.recipientTarget ? { recipientTarget: audience.recipientTarget } : {}),
+          recipients: [{ name: `${event.id === fixture.eventId ? "First" : "Second"} event preview recipient`, email: "preview@example.invalid" }], skipped: [] };
+      } else { await route.fallback(); return; }
+      await reply(); return;
+    }
+    await route.fallback();
+  });
+
+  let documentLoads = 0;
+  page.on("load", () => { documentLoads++; });
+  const firstPath = eventTaskPath("communications") + "&recipientTarget=BOOKERS&audience.paymentState=UNPAID";
+  await page.goto(server.url + firstPath);
+  await expectCommunicationsReady(page);
+  await expect(page.getByRole("heading", { name: "Booking owners", exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: /^Payment(?:\s|$)/ })).toHaveText("Unpaid");
+  await page.getByRole("textbox", { name: "Attendee name", exact: true }).fill("Only the first event draft");
+  await page.getByRole("button", { name: "Preview recipients", exact: true }).click();
+  await expect(page.getByText("First event preview recipient — preview@example.invalid", { exact: true })).toBeVisible();
+  expect(previews).toHaveLength(1);
+  expect(previews[0]).toMatchObject({ sectionId: fixture.sectionId, eventAudience: { eventId: fixture.eventId, recipientTarget: "BOOKERS", filters: { attendeeName: "Only the first event draft", paymentState: "UNPAID" } } });
+
+  // Follow real app links, then traverse their same-document browser history.
+  // Reloading between events would discard the module cache and miss this bug.
+  await page.getByRole("navigation", { name: "Event breadcrumbs", exact: true }).getByRole("link", { name: "Events", exact: true }).click();
+  await page.getByRole("row").filter({ hasText: events[1].title }).getByRole("link", { name: "Event admin", exact: true }).click();
+  await expect(page.getByRole("heading", { name: events[1].title, exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Communications", exact: true }).click();
+  await expectCommunicationsReady(page);
+  await expect(page.getByRole("heading", { name: "Event attendees", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Booking owners", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Attendee name", exact: true })).toHaveValue("");
+  await expect(page.getByRole("combobox", { name: /^Payment(?:\s|$)/ }).locator("..").locator("input")).toHaveValue("");
+  await expect(page.getByText("First event preview recipient — preview@example.invalid", { exact: true })).toHaveCount(0);
+  await page.getByRole("textbox", { name: "Attendee name", exact: true }).fill("Only the second event draft");
+  await page.getByRole("button", { name: "Preview recipients", exact: true }).click();
+  await expect(page.getByText("Second event preview recipient — preview@example.invalid", { exact: true })).toBeVisible();
+  expect(previews).toHaveLength(2);
+  expect(previews[1]).toMatchObject({ sectionId: fixture.sectionId, eventAudience: { eventId: secondEventId, filters: { attendeeName: "Only the second event draft", paymentState: "" } } });
+  expect(previews[1].eventAudience).not.toHaveProperty("recipientTarget");
+
+  await page.goBack();
+  await page.goBack();
+  await page.goBack();
+  await expect(page).toHaveURL(server.url + firstPath);
+  await expectCommunicationsReady(page);
+  await expect(page.getByRole("heading", { name: "Booking owners", exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Attendee name", exact: true })).toHaveValue("Only the first event draft");
+  await expect(page.getByRole("combobox", { name: /^Payment(?:\s|$)/ })).toHaveText("Unpaid");
+  await expect(page.getByText("Second event preview recipient — preview@example.invalid", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Preview recipients", exact: true }).click();
+  await expect(page.getByText("First event preview recipient — preview@example.invalid", { exact: true })).toBeVisible();
+  expect(previews).toHaveLength(3);
+  expect(previews[2]).toEqual(previews[0]);
+  expect(documentLoads).toBe(1);
+  expect(server.requests.filter(request => request.pathname === composer).map(request => request.status)).toEqual([200]);
+  expect(ledger.blocked).toEqual([]);
+  expect(server.acceptedBusinessWrites).toBe(0);
+});
+
 test("a held actual Communications import leaves event navigation usable and does not mount after departure", async ({ context, page }) => {
   const server = await serverFor(actualApp);
   const composer = await actualCommunicationsAsset();
