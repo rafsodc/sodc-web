@@ -392,8 +392,8 @@ test.describe("section navigation without hover", () => {
     try {
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box!.x + box!.width / 2, y: box!.y + box!.height / 2, id: 1 }] });
       await expect.poll(() => observations).toEqual(["pointerdown"]);
-      // Hold beyond the hover dwell before cancellation, so an accidental
-      // touch-derived hover timer cannot be hidden by the cancel handler.
+      // Guard against a touch-started dwell timer if touch-down ever stops
+      // cancelling it. The normal touch-down path already clears this timer.
       await page.waitForTimeout(150);
       expect(server.requests.filter(request => request.pathname === sectionAsset)).toHaveLength(0);
       await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
