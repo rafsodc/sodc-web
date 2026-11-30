@@ -5,12 +5,20 @@ startup chunking work. Its baseline is main
 `ae512a4b26252da4b16cc4c7b52d4da819d188ec`. Historical #751 measurements and
 their reports are preserved.
 
-The candidate shares one section import promise between intent handlers and
+The original #752 candidate shares one section import promise between intent handlers and
 React.lazy. Mouse/pen hover waits 100 ms and cancels on leave or unmount.
 Keyboard-visible focus and an unmodified primary pointerdown start the import
 immediately. The import loads code; section authorization and content reads
 remain navigation work. It is attached to Home section/upcoming-event cards,
 section navigation and section list cards.
+
+The touch follow-up removes touch-down speculation: touch cancels a pending
+hover timer, and a tap loads section code when it navigates. Mouse/pen intent
+and keyboard-visible focus keep their existing behavior. The measurements
+below remain historical #752 results, including its touch-down preload; they
+are not timing evidence for the follow-up. The
+[acceptance checklist](650-section-intent-acceptance.md) records the Dev cost
+observations and the decision to avoid downloads for abandoned touch scrolling.
 
 The [Dev acceptance checklist](650-section-intent-acceptance.md) records the
 review follow-ups, including abandoned touch scrolling and the earlier failure

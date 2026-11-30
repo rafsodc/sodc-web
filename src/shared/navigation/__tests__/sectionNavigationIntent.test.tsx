@@ -129,7 +129,7 @@ describe.each(surfaces)("%s section navigation intent", (surface) => {
     if (surface === "mobile navigation") expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it.each(["mouse", "touch", "pen"] as const)("preloads on primary %s pointer-down before activation", (pointerType) => {
+  it.each(["mouse", "pen"] as const)("preloads on primary %s pointer-down before activation", (pointerType) => {
     const { link, href } = renderSurface(surface);
     // Dispatch a real event with pointer metadata even where JSDOM has no PointerEvent constructor.
     fireEvent(link, Object.assign(new MouseEvent("pointerdown", { bubbles: true, button: 0 }), { pointerType }));
@@ -137,6 +137,42 @@ describe.each(surfaces)("%s section navigation intent", (surface) => {
     expect(link).toHaveAttribute("href", href);
     expect(screen.getByLabelText("Current location")).toHaveTextContent('{"pathname":"/","state":null}');
   });
+
+  it("does not preload for abandoned touch and preserves tap navigation", () => {
+    const { link, href, onClose, onSelect } = renderSurface(surface);
+    const sectionReads = mocks.sections.mock.calls.length;
+    const eventReads = mocks.events.mock.calls.length;
+    const matches = link.matches.bind(link);
+    vi.spyOn(link, "matches").mockImplementation((selector) => selector !== ":focus-visible" && matches(selector));
+
+    enter(link, "touch");
+    fireEvent(link, Object.assign(new MouseEvent("pointerdown", { bubbles: true, button: 0 }), { pointerType: "touch" }));
+    fireEvent.focus(link);
+    fireEvent.pointerCancel(link);
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(mocks.load).not.toHaveBeenCalled();
+    expect(mocks.sections).toHaveBeenCalledTimes(sectionReads);
+    expect(mocks.events).toHaveBeenCalledTimes(eventReads);
+    expect(screen.getByLabelText("Current location")).toHaveTextContent('{"pathname":"/","state":null}');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.click(link);
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(`"pathname":"${href}"`);
+    if (surface !== "Sections list") {
+      expect(screen.getByLabelText("Current location")).toHaveTextContent(JSON.stringify(sectionDetailLocationState("/")));
+    }
+    if (surface === "mobile navigation") expect(onClose).toHaveBeenCalledOnce();
+  });
+});
+
+it("a touch-down cancels an earlier mouse hover without starting a preload", () => {
+  const { link } = renderSurface("Home section");
+  enter(link);
+  act(() => vi.advanceTimersByTime(50));
+  fireEvent(link, Object.assign(new MouseEvent("pointerdown", { bubbles: true, button: 0 }), { pointerType: "touch" }));
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(mocks.load).not.toHaveBeenCalled();
 });
 
 it("cancels pending hover when navigation links unmount", () => {
