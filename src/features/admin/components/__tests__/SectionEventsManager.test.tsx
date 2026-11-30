@@ -1326,7 +1326,7 @@ describe("SectionEventsManager", () => {
       await waitFor(() => expect(contact).toBeEnabled());
       await user.click(contact);
       expect(screen.getByText("/sections/section-1/manage/events/ev-1?task=announcement&recipientTarget=BOOKERS&audience.paymentState=UNPAID")).toBeInTheDocument();
-      expect(screen.getByRole("heading", { name: "Communications" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "Communications" })).toBeInTheDocument();
       expect(screen.getByRole("heading", { name: "Booking owners" })).toBeInTheDocument();
       expect(screen.getByRole("combobox", { name: "Payment" })).toHaveTextContent("Unpaid");
       expect(screen.queryByRole("heading", { name: "Event attendees" })).not.toBeInTheDocument();

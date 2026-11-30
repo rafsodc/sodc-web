@@ -124,7 +124,8 @@ import {
   TicketAdminSurface,
   TicketTypeDialogSurface,
 } from "./SectionEventsManagerSurfaces";
-import SendAnnouncementPage from "./SendAnnouncementPage";
+import EventCommunicationsPanel from "./EventCommunicationsPanel";
+import DeferredPanel from "../../../shared/components/DeferredPanel";
 import SnackbarAlert from "../../../shared/components/SnackbarAlert";
 import ConfirmationDialog from "../../../shared/components/ConfirmationDialog";
 import { useSnackbar } from "../../../shared/hooks/useSnackbar";
@@ -1682,7 +1683,17 @@ export default function SectionEventsManager({
   const announcementTarget = readEventAnnouncementTarget(routeLocation.search);
   if (announcing && (!routeControlled || !ticketTypesEventId)) {
     return (
-      <SendAnnouncementPage
+      <DeferredPanel
+        loadingLabel="Loading communications"
+        errorTitle="Communications unavailable"
+        resetKey={`${normalizedResourceId(sectionId)}:communications:${normalizedResourceId(ticketTypesEventId ?? "section")}`}
+        onBack={() => {
+          if (routeControlled) navigate(sectionManagementPath(sectionId, "events"));
+          else setSendingAnnouncement(false);
+          setEventAnnouncement(undefined);
+        }}
+      >
+      <EventCommunicationsPanel
         sectionId={sectionId}
         sectionName={sectionName}
         eventAudience={
@@ -1713,6 +1724,7 @@ export default function SectionEventsManager({
           setEventAnnouncement(undefined);
         }}
       />
+      </DeferredPanel>
     );
   }
 
@@ -1784,10 +1796,15 @@ export default function SectionEventsManager({
             })}>Retry loading</Button>}>Event details are unavailable. Reload them before editing.</Alert>
         )}
         {routeControlled && announcing && announcementTarget === null && <Alert severity="error" action={<Button component={RouterLink} to={eventManagementPath(sectionId, ticketTypesEventId, "communications")}>Open Communications</Button>}>This announcement link has an invalid recipient target. Open Communications again to choose a valid audience.</Alert>}
-        {routeControlled && announcing && announcementTarget !== null && <SendAnnouncementPage
+        {routeControlled && announcing && announcementTarget !== null && <DeferredPanel
+          loadingLabel="Loading communications"
+          errorTitle="Communications unavailable"
+          resetKey={`${normalizedResourceId(sectionId)}:${normalizedResourceId(ticketTypesEventId)}:communications`}
+          onBack={() => navigate(eventManagementPath(sectionId, ticketTypesEventId, "overview"))}
+        ><EventCommunicationsPanel
           embedded sectionId={sectionId} sectionName={sectionName}
           eventAudience={{ eventId: ticketTypesEventId, eventTitle: eventForAdmin?.title, filters: readEventAnnouncementFilters(routeLocation.search), ...(announcementTarget ? { recipientTarget: announcementTarget } : {}) }}
-          onBack={() => navigate(eventManagementPath(sectionId, ticketTypesEventId, "overview"))} />}
+          onBack={() => navigate(eventManagementPath(sectionId, ticketTypesEventId, "overview"))} /></DeferredPanel>}
         {(!routeControlled || (task !== "details" && task !== "overview" && !announcing && task !== "guests")) && <TicketAdminSurface
           selectedTask={routeControlled ? task : undefined}
           taskCollapsed={searchParams.get("collapsed") === "1"}

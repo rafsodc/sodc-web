@@ -1,0 +1,370 @@
+{
+  "schema": "sodc-event-communications-results/v1",
+  "baselineCommit": "e169f8263e480dbfa6813a90ee9e10d9ebbe1ba4",
+  "candidateSourceRole": "Measured working tree; aggregate and per-file fingerprints bind runtime bytes before the PR commit. HEAD at measurement was the baseline commit.",
+  "node": "24.22.0",
+  "playwright": "1.64.1",
+  "chromium": {
+    "version": "156.0.8078.4",
+    "revision": "1248"
+  },
+  "completedAt": "2026-11-30T22:29:34.469Z",
+  "profiles": {
+    "normal": {
+      "latency": 0,
+      "downloadThroughput": -1,
+      "uploadThroughput": -1,
+      "cpu": 1
+    },
+    "slow": {
+      "latency": 150,
+      "downloadThroughput": 200000,
+      "uploadThroughput": 93750,
+      "cpu": 4
+    }
+  },
+  "samples": 120,
+  "pairsPerProfileAndJourney": 10,
+  "failedSamples": 0,
+  "ignoredSamples": 0,
+  "blockedRequests": 0,
+  "uncaughtBrowserErrors": 0,
+  "integrity": "All asset, graph, build-report, candidate source and browser/fixture/model hashes unchanged after full cohort",
+  "concurrency": "No project tests/builds concurrent with either timed cohort; host background activity and thermal state uncontrolled.",
+  "sourceBinding": {
+    "baseline": {
+      "sha256": "d9580dfffa1490139f62ca0e6a886653d0504806fd832ac3f455b4eb68209403",
+      "files": 268
+    },
+    "candidate": {
+      "sha256": "42a59ecf7660361d0c4692709fe424fa40b8214dda49c4adcf06a92c10e60f83",
+      "files": 269
+    }
+  },
+  "harnessBinding": {
+    "scripts/performance/event-communications-browser.mjs": "c76b0e64348eb60d9428825ab70c497290032925805fe15dc0ee8b0ca50e98eb",
+    "scripts/performance/event-communications-model.mjs": "67840322d830fb687be0713d0a5a70ff3dbc28988cc3d08d4f2b2034ca769275",
+    "scripts/performance/event-communications-fixture.mjs": "ddf51354afd06216cd5301552b35b5f89ad8be4b86c9c4c3c96489cb57fef1b0",
+    "scripts/performance/section-intent-model.mjs": "e5e1d42b8fe868cca5fbed4527e88bde4a96ca17974dd1076e5f423ef03c5946",
+    "e2e/performance/startup/fixture.mjs": "6443d5d399f2b65fc386dad40e0fd207aed268832f05150519ba83243d6e3225"
+  },
+  "graph": {
+    "baselineModules": 12110,
+    "candidateModules": 12111,
+    "addedModules": [
+      "src/features/admin/components/EventCommunicationsPanel.tsx"
+    ],
+    "removedModules": [],
+    "staticCycles": 0,
+    "duplicateOwners": 0,
+    "identicalSharedChunks": [
+      "react-vendor",
+      "firebase-vendor",
+      "dataconnect-vendor",
+      "mui-vendor",
+      "mui-task",
+      "SafeMarkdown"
+    ],
+    "groups": {
+      "startup": {
+        "baseline": {
+          "requests": 6,
+          "jsRequests": 5,
+          "rawBytes": 929375,
+          "gzipBytes": 272135
+        },
+        "candidate": {
+          "requests": 6,
+          "jsRequests": 5,
+          "rawBytes": 929386,
+          "gzipBytes": 272140
+        },
+        "delta": {
+          "requests": 0,
+          "jsRequests": 0,
+          "rawBytes": 11,
+          "gzipBytes": 5
+        }
+      },
+      "initial": {
+        "baseline": {
+          "requests": 28,
+          "jsRequests": 25,
+          "rawBytes": 1389930,
+          "gzipBytes": 411758
+        },
+        "candidate": {
+          "requests": 27,
+          "jsRequests": 24,
+          "rawBytes": 1346871,
+          "gzipBytes": 397769
+        },
+        "delta": {
+          "requests": -1,
+          "jsRequests": -1,
+          "rawBytes": -43059,
+          "gzipBytes": -13989
+        }
+      },
+      "directCommunications": {
+        "baseline": {
+          "requests": 28,
+          "jsRequests": 25,
+          "rawBytes": 1389930,
+          "gzipBytes": 411758
+        },
+        "candidate": {
+          "requests": 29,
+          "jsRequests": 26,
+          "rawBytes": 1390959,
+          "gzipBytes": 412327
+        },
+        "delta": {
+          "requests": 1,
+          "jsRequests": 1,
+          "rawBytes": 1029,
+          "gzipBytes": 569
+        }
+      },
+      "communicationsBeyondManagement": {
+        "baseline": {
+          "requests": 0,
+          "jsRequests": 0,
+          "rawBytes": 0,
+          "gzipBytes": 0
+        },
+        "candidate": {
+          "requests": 2,
+          "jsRequests": 2,
+          "rawBytes": 44088,
+          "gzipBytes": 14558
+        },
+        "delta": {
+          "requests": 2,
+          "jsRequests": 2,
+          "rawBytes": 44088,
+          "gzipBytes": 14558
+        }
+      }
+    },
+    "all120ObservedAssetTotalsMatchStaticClosures": true
+  },
+  "results": [
+    {
+      "profile": "normal",
+      "journey": "cold-list",
+      "pairedSamples": 10,
+      "metrics": {
+        "coldReadyMs": {
+          "baselineMedian": 445.65,
+          "candidateMedian": 454.9,
+          "pairedSamples": 10,
+          "pairedDifferenceMedian": 9.25
+        },
+        "clickToReadyMs": {
+          "baselineMedian": null,
+          "candidateMedian": null,
+          "pairedSamples": 0,
+          "pairedDifferenceMedian": null
+        }
+      }
+    },
+    {
+      "profile": "normal",
+      "journey": "overview-to-communications",
+      "pairedSamples": 10,
+      "metrics": {
+        "coldReadyMs": {
+          "baselineMedian": 471.2,
+          "candidateMedian": 469.4,
+          "pairedSamples": 10,
+          "pairedDifferenceMedian": -1.05
+        },
+        "clickToReadyMs": {
+          "baselineMedian": 93.2,
+          "candidateMedian": 101.4,
+          "pairedSamples": 10,
+          "pairedDifferenceMedian": 8.3
+        }
+      }
+    },
+    {
+      "profile": "normal",
+      "journey": "direct-communications",
+      "pairedSamples": 10,
+      "metrics": {
+        "coldReadyMs": {
+          "baselineMedian": 493.45,
+          "candidateMedian": 505.4,
+          "pairedSamples": 10,
+          "pairedDifferenceMedian": 9.8
+        },
+        "clickToReadyMs": {
+          "baselineMedian": null,
+          "candidateMedian": null,
+          "pairedSamples": 0,
+          "pairedDifferenceMedian": null
+        }
+      }
+    },
+    {
+      "profile": "slow",
+      "journey": "cold-list",
+      "pairedSamples": 10,
+      "metrics": {
+        "coldReadyMs": {
+          "baselineMedian": 3365.9,
+          "candidateMedian": 3293.35,
+          "pairedSamples": 10,
+          "pairedDifferenceMedian": -76.75
+        },
+        "clickToReadyMs": {
+          "baselineMedian": null,
+          "candidateMedian": null,
+          "pairedSamples": 0,
+          "pairedDifferenceMedian": null
+        }
+      }
+    },
+    {
+      "profile": "slow",
+      "journey": "overview-to-communications",
+      "pairedSamples": 10,
+      "metrics": {
+        "coldReadyMs": {
+          "baselineMedian": 3407.05,
+          "candidateMedian": 3349.95,
+          "pairedSamples": 10,
+          "pairedDifferenceMedian": -95.1
+        },
+        "clickToReadyMs": {
+          "baselineMedian": 304.2,
+          "candidateMedian": 526.4,
+          "pairedSamples": 10,
+          "pairedDifferenceMedian": 221.15
+        }
+      }
+    },
+    {
+      "profile": "slow",
+      "journey": "direct-communications",
+      "pairedSamples": 10,
+      "metrics": {
+        "coldReadyMs": {
+          "baselineMedian": 3579.0,
+          "candidateMedian": 3736.85,
+          "pairedSamples": 10,
+          "pairedDifferenceMedian": 148.55
+        },
+        "clickToReadyMs": {
+          "baselineMedian": null,
+          "candidateMedian": null,
+          "pairedSamples": 0,
+          "pairedDifferenceMedian": null
+        }
+      }
+    }
+  ],
+  "prototype": {
+    "role": "Initial React.lazy prototype; excluded from final-candidate statistics, retained for diagnosis.",
+    "samples": 120,
+    "failedSamples": 0,
+    "ignoredSamples": 0,
+    "candidateSourceSha256": "c4c4470ab5d4743883dac55bb4cb3452661f0c389fc2e18e935a615e12599976",
+    "results": [
+      {
+        "profile": "normal",
+        "journey": "cold-list",
+        "pairedSamples": 10,
+        "pairedColdReadyChangeMs": -3.05,
+        "pairedFirstCommunicationsChangeMs": null
+      },
+      {
+        "profile": "normal",
+        "journey": "overview-to-communications",
+        "pairedSamples": 10,
+        "pairedColdReadyChangeMs": 9.95,
+        "pairedFirstCommunicationsChangeMs": 290.1
+      },
+      {
+        "profile": "normal",
+        "journey": "direct-communications",
+        "pairedSamples": 10,
+        "pairedColdReadyChangeMs": 287.3,
+        "pairedFirstCommunicationsChangeMs": null
+      },
+      {
+        "profile": "slow",
+        "journey": "cold-list",
+        "pairedSamples": 10,
+        "pairedColdReadyChangeMs": -88.8,
+        "pairedFirstCommunicationsChangeMs": null
+      },
+      {
+        "profile": "slow",
+        "journey": "overview-to-communications",
+        "pairedSamples": 10,
+        "pairedColdReadyChangeMs": -88.2,
+        "pairedFirstCommunicationsChangeMs": 221.55
+      },
+      {
+        "profile": "slow",
+        "journey": "direct-communications",
+        "pairedSamples": 10,
+        "pairedColdReadyChangeMs": 121.4,
+        "pairedFirstCommunicationsChangeMs": null
+      }
+    ]
+  },
+  "evidence": {
+    "directory": "650-event-communications-20261130",
+    "reports": {
+      "finalBrowser": {
+        "file": "refined-browser-matrix.json",
+        "sha256": "1e68efaa17693a81617c62fbc5a13267447ac4f8398b1d547830df80ae6beb08"
+      },
+      "finalBuild": {
+        "file": "refined-builds/build-report.json",
+        "sha256": "17c17e7b799d7f02cea7602cc2cb08930ddb07a3749889c6256a1b0e7e75fd1a"
+      },
+      "baselineGraph": {
+        "file": "refined-builds/baseline-graph.json",
+        "sha256": "84215e3497f63d7fa861efab3a50298df74c661523ff1d1c931934876c092aea"
+      },
+      "candidateGraph": {
+        "file": "refined-builds/candidate-graph.json",
+        "sha256": "71021e124811a6b111f64a47e6d037d809816ce758e91589a80dfd318a560a86"
+      },
+      "graphAudit": {
+        "file": "refined-graph-audit.json",
+        "sha256": "969bfac2798d3b94159a3eca0a5b6963906c3b379ac3e04e1ba042fe4ed8e166"
+      },
+      "prototypeBrowser": {
+        "file": "browser-matrix.json",
+        "sha256": "c859a83c28ebb3aba19e426b5497147d543202e21abc1bae87be55169f83e6b1"
+      },
+      "prototypeBuild": {
+        "file": "bound-builds/build-report.json",
+        "sha256": "8371be10698dacd11d2495e06084a975ae4fdb08e5d137da9b7600dbf84d5a50"
+      },
+      "prototypeLoadingDiagnosis": {
+        "file": "prototype-loading-diagnosis.json",
+        "sha256": "665a0b7d7ea2ec9ddb931e10a56e01c2236b7f5f705092d60ffcfd4bcbcc3ecb"
+      },
+      "harnessControls": {
+        "file": "harness-controls-final.log",
+        "sha256": "7ec68487a67b48f1313e1a5777b0097a73d67a1a7d8043075537f224f7dd5295"
+      }
+    }
+  },
+  "limits": [
+    "Loopback HTTP/1.1 Chromium, gzip level 9 and invented read replies; no live authentication, App Check, Firebase, Notify or database latency.",
+    "Fresh browser context per sample; request interception disables the HTTP cache. Evaluated modules are reused after the first navigation within a sample.",
+    "Network and CPU throttles are applied before navigation. Intercepted backend reads do not model remote service latency.",
+    "Readiness requires the correct route, populated UI and two consecutive animation frames. First Communications is a real trusted click, measured at capture phase with no deliberate preload lead.",
+    "Asset bytes are completed resource encodedBodySize, grouped by request start before/after the click. They exclude HTML, HTTP headers and synthetic API replies.",
+    "No form is submitted, template selected, recipient preview requested, or send invoked. Unexpected external traffic is blocked and fails the sample.",
+    "Raw totalJourneyReadyMs includes the deliberately fixed cold idle window and automation time; it is not an uninterrupted user journey or an overall speed claim.",
+    "No live Dev/Production acceptance, real authentication, backend latency, Notify send, or deployment is established."
+  ]
+}
