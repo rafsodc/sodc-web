@@ -142,7 +142,7 @@ node scripts/performance/event-communications-graph.mjs \
 node scripts/performance/event-communications-browser.mjs \
   --assets .firebase/communications-builds \
   --output .firebase/communications-browser.json --pairs 10 --profile both
-node --test scripts/performance/event-communications.test.mjs
+node --test e2e/performance/event-communications/*.test.mjs
 ```
 
 The source fingerprint covers production app/config/lockfile inputs, the shared

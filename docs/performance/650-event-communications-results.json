@@ -352,8 +352,8 @@
         "sha256": "665a0b7d7ea2ec9ddb931e10a56e01c2236b7f5f705092d60ffcfd4bcbcc3ecb"
       },
       "harnessControls": {
-        "file": "harness-controls-final.log",
-        "sha256": "7ec68487a67b48f1313e1a5777b0097a73d67a1a7d8043075537f224f7dd5295"
+        "file": "harness-controls-relocated.log",
+        "sha256": "a264ed8360ff5d7a88e9782ed21d5bb365776fed1b1a54fffffe45e719ac3c9c"
       }
     }
   },

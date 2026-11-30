@@ -3,10 +3,10 @@ import test from 'node:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fixture } from '../../e2e/performance/startup/fixture.mjs';
-import { communicationsReads, installCommunicationsTransport } from './event-communications-fixture.mjs';
-import { graphGroups, modules, summarize, sourceSnapshot, validateAssetBinding } from './event-communications-model.mjs';
-import { auditGraph } from './event-communications-graph.mjs';
+import { fixture } from '../startup/fixture.mjs';
+import { communicationsReads, installCommunicationsTransport } from '../../../scripts/performance/event-communications-fixture.mjs';
+import { graphGroups, modules, summarize, sourceSnapshot, validateAssetBinding } from '../../../scripts/performance/event-communications-model.mjs';
+import { auditGraph } from '../../../scripts/performance/event-communications-graph.mjs';
 
 async function transport() {
   const handlers = [], ledger = { synthetic: [], blocked: [] };
