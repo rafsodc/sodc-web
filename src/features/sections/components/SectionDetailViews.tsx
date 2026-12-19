@@ -28,16 +28,16 @@ import { partitionSectionEventsByTiming } from "../../../shared/utils/sectionEve
 import { eventDetailTabLabel, type EventDetailTab } from "../utils/sectionDetailTabs";
 import ContactDetailsDialog from "./ContactDetailsDialog";
 import EventDetailHero from "./EventDetailHero";
+import EventDetailsPanel from "./EventDetailsPanel";
 import SectionEventCard from "./SectionEventCard";
 import SectionMemberCard from "./SectionMemberCard";
 import SectionMemberListItem from "./SectionMemberListItem";
 import FailureState from "../../../shared/components/FailureState";
 import DeferredPanel from "../../../shared/components/DeferredPanel";
-import { loadEventAttendees, loadEventBookingWizard, loadEventDetailsContent } from "./memberEventPanels";
+import { loadEventAttendees, loadEventBookingWizard } from "./memberEventPanels";
 
 const EventBookingWizard = lazy(loadEventBookingWizard);
 const EventAttendees = lazy(loadEventAttendees);
-const EventDetailsContent = lazy(loadEventDetailsContent);
 
 type MemberViewMode = "card" | "list";
 
@@ -402,7 +402,7 @@ export function SectionEventDetailView({
               <EventDetailHero event={event} />
               {event.details?.trim() ? (
                 <DeferredPanel loadingLabel="Loading event details" errorTitle="Event description unavailable" resetKey={event.id}>
-                  <EventDetailsContent details={event.details} />
+                  <EventDetailsPanel details={event.details} />
                 </DeferredPanel>
               ) : null}
               {hasCurrentUser ? (

@@ -1,6 +1,6 @@
 import type { EventDetailTab } from "../utils/sectionDetailTabs";
 
-// Share code-only imports between URL-intent preloading and React.lazy. Keep a
+// Share code-only imports between URL-intent preloading and the panels. Keep a
 // rejection too: a failed module uses the existing explicit reload recovery.
 let bookingModule: ReturnType<typeof importBookingWizard> | undefined;
 let attendeesModule: ReturnType<typeof importAttendees> | undefined;
