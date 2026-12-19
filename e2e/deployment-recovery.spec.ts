@@ -95,6 +95,12 @@ async function actualCommunicationsAsset() {
   expect(files).toHaveLength(1);
   return `/assets/${files[0]}`;
 }
+async function actualDescriptionAsset() {
+  const files = (await readdir(path.join(actualApp.directories.A, "assets")))
+    .filter(name => /^EventDetailsContent-.+\.js$/.test(name));
+  expect(files).toHaveLength(1);
+  return `/assets/${files[0]}`;
+}
 
 const eventTaskPath = (task: "details" | "communications") =>
   `/sections/${fixture.sectionId}/manage/events/${fixture.eventId}?task=${task}`;
@@ -848,6 +854,200 @@ test("retiring the actual member session while the section import is held starts
     await expect(page.getByRole("heading", { name: "Local session ended", exact: true })).toBeVisible();
     expect(retiringSnapshots).not.toContain("private");
     expect(privateReadOperations(ledger)).toEqual(before);
+    expect(ledger.blocked).toEqual([]);
+    expect(server.acceptedBusinessWrites).toBe(0);
+  } finally {
+    held.release();
+    await restartRoute?.abort();
+  }
+});
+
+test("actual first About renders preloaded Markdown without a Suspense retry floor and reuses only its code", async ({ context, page }) => {
+  const server = await serverFor(actualApp);
+  const description = await actualDescriptionAsset();
+  const ledger = await openSyntheticMemberHome(context, page, server);
+  expect(server.requests.filter(request => request.pathname === description)).toHaveLength(0);
+  await sectionLink(page).click();
+  const eventLink = page.locator(`a[href="/sections/${fixture.sectionId}/events/${fixture.eventId}"]`).first();
+  await expect(eventLink).toBeVisible();
+  expect(server.requests.filter(request => request.pathname === description)).toHaveLength(0);
+
+  let releaseRead!: () => void;
+  const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+  let heldReads = 0;
+  const localAssets = new Set<string>();
+  page.on("request", request => {
+    if (request.url().startsWith(server.url + "/assets/")) localAssets.add(request.url());
+  });
+  page.on("requestfinished", request => { localAssets.delete(request.url()); });
+  page.on("requestfailed", request => { localAssets.delete(request.url()); });
+  // Hold only the exact invented event reads. This lets the real import and
+  // dependency evaluation finish before the metadata makes About render.
+  await context.route("https://europe-west2-demo-sodc-deployment-recovery.cloudfunctions.net/*", async route => {
+    const request = route.request();
+    const operation = new URL(request.url()).pathname.slice(1);
+    const data = request.method() === "POST" ? request.postDataJSON()?.data : null;
+    if ((operation === "getEventForUser" && data?.eventId === fixture.eventId) ||
+      (operation === "getSectionForUser" && data?.sectionId === fixture.sectionId && data?.content === "EVENT" && data?.eventId === fixture.eventId)) {
+      heldReads++;
+      await readGate;
+    }
+    await route.fallback();
+  });
+  type Readiness = { heroAt: number | null; descriptionAt: number | null };
+  await page.evaluate(({ title, eventPath }) => {
+    const observation: Readiness = { heroAt: null, descriptionAt: null };
+    (window as typeof window & { descriptionReadiness: Readiness }).descriptionReadiness = observation;
+    const inspect = () => {
+      if (location.pathname !== eventPath) return;
+      const headings = [...document.querySelectorAll("h1,h2,h3,h4,h5,h6")];
+      if (![...document.querySelectorAll("h2")].some(element => element.textContent === title)) return;
+      observation.heroAt ??= performance.now();
+      if (headings.some(element => element.textContent === "Event details") &&
+        headings.some(element => element.textContent === "Synthetic programme") &&
+        document.querySelector("main")?.textContent?.includes("Closing remarks")) {
+        observation.descriptionAt ??= performance.now();
+      }
+    };
+    new MutationObserver(inspect).observe(document.body, { subtree: true, childList: true, characterData: true });
+  }, { title: fixture.eventTitle, eventPath: `/sections/${fixture.sectionId}/events/${fixture.eventId}` });
+  try {
+    await eventLink.click();
+    await expect.poll(() => heldReads).toBeGreaterThan(0);
+    await expect.poll(() => server.requests.filter(request => request.pathname === description && request.status === 200).length).toBe(1);
+    await expect.poll(() => localAssets.size).toBe(0);
+    await afterTwoFrames(page);
+    releaseRead();
+    await expect(page.getByRole("heading", { name: "Synthetic programme", exact: true })).toBeVisible();
+    await expect(page.getByText("Closing remarks", { exact: true })).toBeVisible();
+    await expect(page.getByRole("progressbar", { name: "Loading event details", exact: true })).toHaveCount(0);
+    const observation = await page.evaluate(() => (window as typeof window & { descriptionReadiness: Readiness }).descriptionReadiness);
+    expect(observation.heroAt).not.toBeNull();
+    expect(observation.descriptionAt).not.toBeNull();
+    const gap = observation.descriptionAt! - observation.heroAt!;
+    // An unthrottled, local rendering regression bound, not a live-page SLA.
+    // The old fulfilled-promise React.lazy path still waits about 300 ms here.
+    expect(gap).toBeLessThan(200);
+    test.info().annotations.push({ type: "preloaded-description-gap-ms", description: gap.toFixed(1) });
+    await page.getByRole("tab", { name: "Book", exact: true }).click();
+    await expect(page.getByText("Synthetic member ticket", { exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: "About", exact: true }).click();
+    await expect(page.getByText("Closing remarks", { exact: true })).toBeVisible();
+    expect(server.requests.filter(request => request.pathname === description).map(request => request.status)).toEqual([200]);
+    expect(ledger.blocked).toEqual([]);
+    expect(server.acceptedBusinessWrites).toBe(0);
+  } finally { releaseRead(); }
+});
+
+test("a held actual description import leaves navigation usable and does not reveal content after departure", async ({ context, page }) => {
+  const server = await serverFor(actualApp);
+  const description = await actualDescriptionAsset();
+  const held = await holdSectionAsset(page, server, description);
+  try {
+    const ledger = await openSyntheticMemberHome(context, page, server);
+    await page.locator(`a[href="/sections/${fixture.sectionId}/events/${fixture.eventId}"]`).first().click();
+    await expect.poll(held.requests).toBe(1);
+    await expect(page.getByRole("tabpanel", { name: "About", exact: true }).getByRole("heading", { name: fixture.eventTitle, exact: true })).toBeVisible();
+    await expect(page.getByRole("progressbar", { name: "Loading event details", exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: "Book", exact: true }).click();
+    await expect(page.getByText("Synthetic member ticket", { exact: true })).toBeVisible();
+    const reads = privateReadOperations(ledger);
+    held.release();
+    await expect.poll(() => server.requests.filter(request => request.pathname === description && request.status === 200).length).toBe(1);
+    await afterTwoFrames(page);
+    await expect(page.getByRole("heading", { name: "Event details", exact: true })).toHaveCount(0);
+    await expect(page.getByText("Closing remarks", { exact: true })).toHaveCount(0);
+    expect(privateReadOperations(ledger)).toEqual(reads);
+    await page.getByRole("tab", { name: "About", exact: true }).click();
+    await expect(page.getByText("Closing remarks", { exact: true })).toBeVisible();
+    expect(held.requests()).toBe(1);
+    expect(ledger.blocked).toEqual([]);
+    expect(server.acceptedBusinessWrites).toBe(0);
+  } finally { held.release(); }
+});
+
+test("a missing actual description chunk keeps event navigation usable and requires explicit Reload", async ({ context, page }) => {
+  const server = await serverFor(actualApp);
+  const description = await actualDescriptionAsset();
+  server.failAsset(description);
+  const ledger = await openSyntheticMemberHome(context, page, server);
+  let loads = 1;
+  page.on("load", () => { loads++; });
+  await page.locator(`a[href="/sections/${fixture.sectionId}/events/${fixture.eventId}"]`).first().click();
+  await assertManualRecovery(page);
+  await expect(page.getByRole("tabpanel", { name: "About", exact: true }).getByRole("heading", { name: fixture.eventTitle, exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Book", exact: true }).click();
+  await expect(page.getByText("Synthetic member ticket", { exact: true })).toBeVisible();
+  const failures = server.requests.filter(request => request.pathname === description).map(request => request.status);
+  expect(failures.length).toBeGreaterThanOrEqual(1);
+  expect(failures.length).toBeLessThanOrEqual(2);
+  expect(failures).toEqual(Array(failures.length).fill(404));
+  server.failAsset(null);
+  await page.getByRole("tab", { name: "About", exact: true }).click();
+  await assertManualRecovery(page);
+  await afterTwoFrames(page);
+  expect(server.requests.filter(request => request.pathname === description).map(request => request.status)).toEqual(failures);
+  expect(loads).toBe(1);
+  await page.getByRole("button", { name: "Reload page", exact: true }).click();
+  await expect(page.getByText("Closing remarks", { exact: true })).toBeVisible();
+  expect(loads).toBe(2);
+  expect(server.requests.filter(request => request.pathname === description).map(request => request.status)).toEqual([...failures, 200]);
+  expect(ledger.blocked).toEqual([]);
+  expect(server.acceptedBusinessWrites).toBe(0);
+});
+
+test("retiring the actual member session while description code is held never reveals the retired description", async ({ context, page }) => {
+  const server = await serverFor(actualApp);
+  const description = await actualDescriptionAsset();
+  const held = await holdSectionAsset(page, server, description);
+  let importOutcome = "pending";
+  const retiringSnapshots: string[] = [];
+  const marker = "SODC_DESCRIPTION_RETIREMENT:";
+  page.on("console", message => {
+    if (message.text().startsWith(marker)) retiringSnapshots.push(message.text().slice(marker.length));
+  });
+  page.on("requestfinished", request => {
+    if (new URL(request.url()).pathname === description) importOutcome = "completed";
+  });
+  page.on("requestfailed", request => {
+    if (new URL(request.url()).pathname === description) importOutcome = "cancelled";
+  });
+  let restartRoute: Route | undefined;
+  await page.route(server.url + "/account", async route => {
+    if (route.request().isNavigationRequest()) restartRoute = route;
+    else await route.continue();
+  });
+  try {
+    const ledger = await openSyntheticMemberHome(context, page, server);
+    await page.locator(`a[href="/sections/${fixture.sectionId}/events/${fixture.eventId}"]`).first().click();
+    await expect.poll(held.requests).toBe(1);
+    await expect(page.getByRole("progressbar", { name: "Loading event details", exact: true })).toBeVisible();
+    const before = privateReadOperations(ledger);
+    await page.evaluate(({ marker, title }) => {
+      let retiring = false;
+      new MutationObserver(() => {
+        const text = document.body.innerText;
+        if (text.includes("Account session ending")) retiring = true;
+        if (retiring) console.log(marker + (text.includes(title) || text.includes("Closing remarks") ? "private" : "clear"));
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    }, { marker, title: fixture.eventTitle });
+    await page.getByRole("button", { name: "Account menu" }).click();
+    await page.getByRole("menuitem", { name: "Sign out", exact: true }).click({ noWaitAfter: true });
+    await expect.poll(() => Boolean(restartRoute)).toBe(true);
+    await expect.poll(() => retiringSnapshots).toContain("clear");
+    expect(retiringSnapshots).not.toContain("private");
+    held.release();
+    await expect.poll(() => importOutcome).not.toBe("pending");
+    expect(privateReadOperations(ledger)).toEqual(before);
+    expect(retiringSnapshots).not.toContain("private");
+    test.info().annotations.push({ type: "retired-description-import", description: importOutcome === "completed"
+      ? "Description code completed in the retiring document without revealing the retired content."
+      : "Document replacement cancelled the held import; no completed-late claim is made." });
+    await restartRoute!.fulfill({ contentType: "text/html", body: "<!doctype html><title>Local signed out</title><h1>Local member session ended</h1>" });
+    restartRoute = undefined;
+    await expect(page.getByRole("heading", { name: "Local member session ended", exact: true })).toBeVisible();
+    expect(privateReadOperations(ledger)).toEqual(before);
+    expect(retiringSnapshots).not.toContain("private");
     expect(ledger.blocked).toEqual([]);
     expect(server.acceptedBusinessWrites).toBe(0);
   } finally {

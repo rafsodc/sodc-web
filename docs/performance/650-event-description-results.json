@@ -1,0 +1,1062 @@
+{
+  "schema": "sodc-event-description-results/v1",
+  "baselineCommit": "520d341a12da1ba5b6e136efccff267a769d481a",
+  "candidateCommitRole": "Measured working tree identified by production-input fingerprint, not its HEAD commit",
+  "candidateSourceSha256": "b61c669c8ca20f25a34f9697b745297ede8a1f15553141e6b522e874683f0097",
+  "baselineSourceSha256": "42a59ecf7660361d0c4692709fe424fa40b8214dda49c4adcf06a92c10e60f83",
+  "rawReport": ".firebase/description-final-browser.json",
+  "rawReportSha256": "c7ddadfe671eaf144e5f417f3e843049dd62474b2682128a5fd92d4ab27bf588",
+  "node": "24.22.0",
+  "browser": "156.0.8078.4",
+  "profiles": {
+    "normal": {
+      "latency": 0,
+      "downloadThroughput": -1,
+      "uploadThroughput": -1,
+      "cpu": 1
+    },
+    "slow": {
+      "latency": 150,
+      "downloadThroughput": 200000,
+      "uploadThroughput": 93750,
+      "cpu": 4
+    }
+  },
+  "pairsPerProfile": 10,
+  "passedSamples": 40,
+  "descriptionVisits": 80,
+  "summary": [
+    {
+      "profile": "normal",
+      "phase": "first",
+      "pairIds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "unmatchedPairs": {
+        "baseline": [],
+        "candidate": []
+      },
+      "metrics": {
+        "clickToHeroFirstCorrectMs": {
+          "baselineMedian": 283.4500000178814,
+          "candidateMedian": 285.94999995827675,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            -5.599999964237213,
+            14.099999964237213,
+            -19,
+            -0.5,
+            0.5999999642372131,
+            1.7999999523162842,
+            6.899999976158142,
+            -1.5,
+            12.899999976158142,
+            -0.800000011920929
+          ],
+          "pairedDifferenceMedian": 0.04999998211860657
+        },
+        "clickToDescriptionFirstCorrectMs": {
+          "baselineMedian": 595.3499999940395,
+          "candidateMedian": 297.69999998807907,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            -280.7999999523163,
+            -292.60000002384186,
+            -312.69999998807907,
+            -300.69999998807907,
+            -314.9000000357628,
+            -298.60000002384186,
+            -283,
+            -283.30000001192093,
+            -284.2000000476837,
+            -286.49999994039536
+          ],
+          "pairedDifferenceMedian": -289.5499999821186
+        },
+        "clickToDescriptionConfirmedMs": {
+          "baselineMedian": 612.3499999940395,
+          "candidateMedian": 313,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            -281.69999998807907,
+            -299.69999998807907,
+            -315.39999997615814,
+            -301.19999998807907,
+            -316.5,
+            -300.30000001192093,
+            -283.00000005960464,
+            -284.80000001192093,
+            -285.9000000357628,
+            -285.19999998807907
+          ],
+          "pairedDifferenceMedian": -292.80000001192093
+        },
+        "heroToDescriptionFirstCorrectMs": {
+          "baselineMedian": 300.2999999821186,
+          "candidateMedian": 11.850000023841858,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            -275.19999998807907,
+            -306.69999998807907,
+            -293.69999998807907,
+            -300.19999998807907,
+            -315.5,
+            -300.39999997615814,
+            -289.89999997615814,
+            -281.80000001192093,
+            -297.10000002384186,
+            -285.6999999284744
+          ],
+          "pairedDifferenceMedian": -295.40000000596046
+        },
+        "lastAssetToDescriptionFirstCorrectMs": {
+          "baselineMedian": 571.5999999940395,
+          "candidateMedian": 273.84999999403954,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            -283.39999997615814,
+            -293.0999999642372,
+            -311.0999999642372,
+            -300.80000001192093,
+            -314.7000000476837,
+            -296.69999998807907,
+            -284.19999998807907,
+            -283.80000001192093,
+            -284.9000000357628,
+            -283.6999999284744
+          ],
+          "pairedDifferenceMedian": -289
+        },
+        "descriptionAssetRequests": {
+          "baselineMedian": 2,
+          "candidateMedian": 2,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "pairedDifferenceMedian": 0
+        },
+        "descriptionEncodedBodyBytes": {
+          "baselineMedian": 37098,
+          "candidateMedian": 37098,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "pairedDifferenceMedian": 0
+        }
+      }
+    },
+    {
+      "profile": "normal",
+      "phase": "warm",
+      "pairIds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "unmatchedPairs": {
+        "baseline": [],
+        "candidate": []
+      },
+      "metrics": {
+        "clickToHeroFirstCorrectMs": {
+          "baselineMedian": 280.80000001192093,
+          "candidateMedian": 281.1500000357628,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            1.600000023841858,
+            -25.30000001192093,
+            0,
+            2.9999999403953552,
+            -1.1999999284744263,
+            -0.5,
+            1.300000011920929,
+            0.8999999761581421,
+            -13.599999964237213,
+            1.800000011920929
+          ],
+          "pairedDifferenceMedian": 0.44999998807907104
+        },
+        "clickToDescriptionFirstCorrectMs": {
+          "baselineMedian": 280.80000001192093,
+          "candidateMedian": 281.1500000357628,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            1.600000023841858,
+            -25.30000001192093,
+            0,
+            2.9999999403953552,
+            -1.1999999284744263,
+            -0.5,
+            1.300000011920929,
+            0.8999999761581421,
+            -13.599999964237213,
+            1.800000011920929
+          ],
+          "pairedDifferenceMedian": 0.44999998807907104
+        },
+        "clickToDescriptionConfirmedMs": {
+          "baselineMedian": 297.44999998807907,
+          "candidateMedian": 296.84999999403954,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            0.800000011920929,
+            -26.30000001192093,
+            1.100000023841858,
+            -0.3999999761581421,
+            -1.5999999642372131,
+            0.19999998807907104,
+            -0.19999998807907104,
+            -0.3999999761581421,
+            -12.799999952316284,
+            5.199999988079071
+          ],
+          "pairedDifferenceMedian": -0.29999998211860657
+        },
+        "heroToDescriptionFirstCorrectMs": {
+          "baselineMedian": 0,
+          "candidateMedian": 0,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "pairedDifferenceMedian": 0
+        },
+        "lastAssetToDescriptionFirstCorrectMs": {
+          "baselineMedian": null,
+          "candidateMedian": null,
+          "pairIds": [],
+          "differences": [],
+          "pairedDifferenceMedian": null
+        },
+        "descriptionAssetRequests": {
+          "baselineMedian": 0,
+          "candidateMedian": 0,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "pairedDifferenceMedian": 0
+        },
+        "descriptionEncodedBodyBytes": {
+          "baselineMedian": 0,
+          "candidateMedian": 0,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "pairedDifferenceMedian": 0
+        }
+      }
+    },
+    {
+      "profile": "slow",
+      "phase": "first",
+      "pairIds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "unmatchedPairs": {
+        "baseline": [],
+        "candidate": []
+      },
+      "metrics": {
+        "clickToHeroFirstCorrectMs": {
+          "baselineMedian": 303.39999997615814,
+          "candidateMedian": 303,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            -1.699999988079071,
+            2.600000023841858,
+            -1.4000000357627869,
+            -0.30000001192092896,
+            0.10000002384185791,
+            0,
+            0.5,
+            -0.9999999403953552,
+            0.19999998807907104,
+            3.799999952316284
+          ],
+          "pairedDifferenceMedian": 0.050000011920928955
+        },
+        "clickToDescriptionFirstCorrectMs": {
+          "baselineMedian": 608.3000000119209,
+          "candidateMedian": 410.34999999403954,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            -202.89999997615814,
+            -200.70000004768372,
+            -194.80000001192093,
+            -198,
+            -197.19999998807907,
+            -198.30000001192093,
+            -200.69999998807907,
+            -197.49999994039536,
+            -198.4000000357628,
+            -197.70000004768372
+          ],
+          "pairedDifferenceMedian": -198.15000000596046
+        },
+        "clickToDescriptionConfirmedMs": {
+          "baselineMedian": 625.6999999880791,
+          "candidateMedian": 424.39999997615814,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            -201.70000004768372,
+            -205.10000002384186,
+            -198.30000001192093,
+            -198.69999998807907,
+            -202.19999998807907,
+            -200.60000002384186,
+            -203.89999997615814,
+            -201.30000001192093,
+            -199.4000000357628,
+            -202.5
+          ],
+          "pairedDifferenceMedian": -201.50000002980232
+        },
+        "heroToDescriptionFirstCorrectMs": {
+          "baselineMedian": 305.60000002384186,
+          "candidateMedian": 107.40000000596046,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            -201.19999998807907,
+            -203.30000007152557,
+            -193.39999997615814,
+            -197.69999998807907,
+            -197.30000001192093,
+            -198.30000001192093,
+            -201.19999998807907,
+            -196.5,
+            -198.60000002384186,
+            -201.5
+          ],
+          "pairedDifferenceMedian": -198.4500000178814
+        },
+        "lastAssetToDescriptionFirstCorrectMs": {
+          "baselineMedian": 222.4500000178814,
+          "candidateMedian": 21.599999994039536,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            -198.89999997615814,
+            -206.20000004768372,
+            -200.39999997615814,
+            -194.30000001192093,
+            -195,
+            -201.30000001192093,
+            -197,
+            -205.29999995231628,
+            -203,
+            -208.19999998807907
+          ],
+          "pairedDifferenceMedian": -200.84999999403954
+        },
+        "descriptionAssetRequests": {
+          "baselineMedian": 2,
+          "candidateMedian": 2,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "pairedDifferenceMedian": 0
+        },
+        "descriptionEncodedBodyBytes": {
+          "baselineMedian": 37098,
+          "candidateMedian": 37098,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "pairedDifferenceMedian": 0
+        }
+      }
+    },
+    {
+      "profile": "slow",
+      "phase": "warm",
+      "pairIds": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "unmatchedPairs": {
+        "baseline": [],
+        "candidate": []
+      },
+      "metrics": {
+        "clickToHeroFirstCorrectMs": {
+          "baselineMedian": 293.14999997615814,
+          "candidateMedian": 293.4000000357628,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            -0.19999998807907104,
+            -1.100000023841858,
+            0.6000000834465027,
+            -1.699999988079071,
+            -1.5999999642372131,
+            -0.699999988079071,
+            1.5,
+            0.5,
+            0.40000003576278687,
+            2.300000011920929
+          ],
+          "pairedDifferenceMedian": 0.10000002384185791
+        },
+        "clickToDescriptionFirstCorrectMs": {
+          "baselineMedian": 293.14999997615814,
+          "candidateMedian": 293.4000000357628,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            -0.19999998807907104,
+            -1.100000023841858,
+            0.6000000834465027,
+            -1.699999988079071,
+            -1.5999999642372131,
+            -0.699999988079071,
+            1.5,
+            0.5,
+            0.40000003576278687,
+            2.300000011920929
+          ],
+          "pairedDifferenceMedian": 0.10000002384185791
+        },
+        "clickToDescriptionConfirmedMs": {
+          "baselineMedian": 308.9500000178814,
+          "candidateMedian": 309.40000000596046,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            0.40000003576278687,
+            -0.7000000476837158,
+            -0.09999996423721313,
+            2,
+            -1.199999988079071,
+            1.0999999642372131,
+            0.8999999761581421,
+            0.09999996423721313,
+            0.19999998807907104,
+            2.199999988079071
+          ],
+          "pairedDifferenceMedian": 0.30000001192092896
+        },
+        "heroToDescriptionFirstCorrectMs": {
+          "baselineMedian": 0,
+          "candidateMedian": 0,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "pairedDifferenceMedian": 0
+        },
+        "lastAssetToDescriptionFirstCorrectMs": {
+          "baselineMedian": null,
+          "candidateMedian": null,
+          "pairIds": [],
+          "differences": [],
+          "pairedDifferenceMedian": null
+        },
+        "descriptionAssetRequests": {
+          "baselineMedian": 0,
+          "candidateMedian": 0,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "pairedDifferenceMedian": 0
+        },
+        "descriptionEncodedBodyBytes": {
+          "baselineMedian": 0,
+          "candidateMedian": 0,
+          "pairIds": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "differences": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "pairedDifferenceMedian": 0
+        }
+      }
+    }
+  ],
+  "bundles": {
+    "baseline": {
+      "sourceSha256": "42a59ecf7660361d0c4692709fe424fa40b8214dda49c4adcf06a92c10e60f83",
+      "graphSha256": "1126d70f142a0ede27cc0dc530349d8696558080378ab2ec034b846d0f3b351a",
+      "startup": {
+        "js": {
+          "assets": 5,
+          "rawBytes": 929060,
+          "gzipBytes": 271915
+        },
+        "css": {
+          "assets": 1,
+          "rawBytes": 326,
+          "gzipBytes": 225
+        },
+        "other": {
+          "assets": 0,
+          "rawBytes": 0,
+          "gzipBytes": 0
+        }
+      },
+      "section": {
+        "js": {
+          "assets": 18,
+          "rawBytes": 1098441,
+          "gzipBytes": 324029
+        },
+        "css": {
+          "assets": 4,
+          "rawBytes": 794,
+          "gzipBytes": 624
+        },
+        "other": {
+          "assets": 0,
+          "rawBytes": 0,
+          "gzipBytes": 0
+        }
+      },
+      "descriptionBeyondSection": {
+        "js": {
+          "assets": 2,
+          "rawBytes": 119938,
+          "gzipBytes": 37098
+        },
+        "css": {
+          "assets": 0,
+          "rawBytes": 0,
+          "gzipBytes": 0
+        },
+        "other": {
+          "assets": 0,
+          "rawBytes": 0,
+          "gzipBytes": 0
+        }
+      },
+      "fullDescription": {
+        "js": {
+          "assets": 20,
+          "rawBytes": 1218379,
+          "gzipBytes": 361127
+        },
+        "css": {
+          "assets": 4,
+          "rawBytes": 794,
+          "gzipBytes": 624
+        },
+        "other": {
+          "assets": 0,
+          "rawBytes": 0,
+          "gzipBytes": 0
+        }
+      }
+    },
+    "candidate": {
+      "sourceSha256": "b61c669c8ca20f25a34f9697b745297ede8a1f15553141e6b522e874683f0097",
+      "graphSha256": "8358464fa7d0bef832b8fb48b5a4c9ee1f20d6dd825ab7004c98ac60adf8a256",
+      "startup": {
+        "js": {
+          "assets": 5,
+          "rawBytes": 929060,
+          "gzipBytes": 271902
+        },
+        "css": {
+          "assets": 1,
+          "rawBytes": 326,
+          "gzipBytes": 225
+        },
+        "other": {
+          "assets": 0,
+          "rawBytes": 0,
+          "gzipBytes": 0
+        }
+      },
+      "section": {
+        "js": {
+          "assets": 18,
+          "rawBytes": 1098887,
+          "gzipBytes": 324183
+        },
+        "css": {
+          "assets": 4,
+          "rawBytes": 794,
+          "gzipBytes": 624
+        },
+        "other": {
+          "assets": 0,
+          "rawBytes": 0,
+          "gzipBytes": 0
+        }
+      },
+      "descriptionBeyondSection": {
+        "js": {
+          "assets": 2,
+          "rawBytes": 119938,
+          "gzipBytes": 37098
+        },
+        "css": {
+          "assets": 0,
+          "rawBytes": 0,
+          "gzipBytes": 0
+        },
+        "other": {
+          "assets": 0,
+          "rawBytes": 0,
+          "gzipBytes": 0
+        }
+      },
+      "fullDescription": {
+        "js": {
+          "assets": 20,
+          "rawBytes": 1218825,
+          "gzipBytes": 361281
+        },
+        "css": {
+          "assets": 4,
+          "rawBytes": 794,
+          "gzipBytes": 624
+        },
+        "other": {
+          "assets": 0,
+          "rawBytes": 0,
+          "gzipBytes": 0
+        }
+      }
+    }
+  },
+  "buildHarness": {
+    "scripts/performance/event-description-build.mjs": "cdbc086a1caefcc0480591d036901f206bd22f0709b246c7ca734a7606173103",
+    "scripts/performance/event-description-model.mjs": "2826cff60be998a53ce360443ed95ad54b46c3cb8b788c64dc01041d916cac15",
+    "scripts/performance/event-communications-model.mjs": "67840322d830fb687be0713d0a5a70ff3dbc28988cc3d08d4f2b2034ca769275",
+    "scripts/performance/section-intent-model.mjs": "e5e1d42b8fe868cca5fbed4527e88bde4a96ca17974dd1076e5f423ef03c5946"
+  },
+  "browserHarness": {
+    "scripts/performance/event-description-browser.mjs": "70258288f33b1916612fbe0b0900fc8cd70984130b8db6e4ba164bd7ffd58f58",
+    "scripts/performance/event-description-model.mjs": "2826cff60be998a53ce360443ed95ad54b46c3cb8b788c64dc01041d916cac15",
+    "scripts/performance/event-communications-model.mjs": "67840322d830fb687be0713d0a5a70ff3dbc28988cc3d08d4f2b2034ca769275",
+    "scripts/performance/section-intent-model.mjs": "e5e1d42b8fe868cca5fbed4527e88bde4a96ca17974dd1076e5f423ef03c5946",
+    "e2e/performance/startup/fixture.mjs": "6443d5d399f2b65fc386dad40e0fd207aed268832f05150519ba83243d6e3225"
+  },
+  "applicationOperationCounts": {
+    "GetCurrentUser": 1,
+    "GetSectionAnnouncementOptOut": 1,
+    "GetSectionsForUser": 1,
+    "GetUserAccessGroups": 1,
+    "getEventForUser": 2,
+    "getSectionEventsForUser": 1,
+    "getSectionForUser": 1
+  },
+  "limitations": [
+    "Loopback gzip HTTP/1.1 Chromium with synthetic Firebase Auth, App Check and allowlisted replies; no live network, database, authentication or delivery is measured.",
+    "Fresh context per sample; interception and CDP disable HTTP cache. Warm About reuses evaluated modules in the same document.",
+    "Profiles are installed before navigation. The two exact event-read call shapes are held 250 ms; other replies do not model server latency or UUID alias remounts.",
+    "Hero and complete description must match the current About route on two consecutive frames. Laid-out text below the fold counts; DOM readiness is not physical paint.",
+    "No application/vendor instrumentation or dependency changes. Resource responseEnd is network completion, not module evaluation.",
+    "No form submissions, application writes or remote requests. Unexpected external traffic or unequal paired read counts fail the run."
+  ]
+}
