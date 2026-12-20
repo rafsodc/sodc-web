@@ -118,5 +118,137 @@ callables use only the former.
 
 ## Results
 
-Pending. The protocol above is recorded before the pilot/cohort; no timing or
-transfer benefit has yet been accepted.
+**Completed: 160/160 primary gzip samples and both ten-sample identity cohorts
+passed on their first attempts, with 1,440 phase observations.** Five pairs per
+cell are descriptive evidence, not an SLA or statistical significance claim.
+Normal-profile timing differences were small (roughly −6 to +3 ms for the sum of
+the first three action-readiness intervals); there is no demonstrated general
+speedup on that profile.
+
+The frozen implementation is `c757f53cbc621ac92b33b7afde1973f873678324`.
+Both builds use application inputs from `6ec8bce2`, fingerprint
+`b61c669c8ca20f25a34f9697b745297ede8a1f15553141e6b522e874683f0097`
+(270 inputs), with the declared common configuration and candidate loader
+transforms. The wider 284-input measurement fingerprint is
+`e3e4be3582e36966703894f2b169191a4c5d3193f5c2e4e106a93ec91700146f`.
+All hashes match before and after the runs. Chromium 156.0.8078.4 / locked
+Playwright 1.64.1 and Node 24.22.0 ran on the same Apple M3 Max host; background
+host activity was not fully isolated.
+
+### Actual HTTP response bodies
+
+These are native browser-to-loopback response-body bytes, summed per section,
+with the six-field projection. They are not the prior five-field estimate or a
+claim about deployed compression. Request counts stay the same.
+
+| Case | Home JSON, baseline → candidate | Home gzip body | First-three-phase gzip body |
+| --- | ---: | ---: | ---: |
+| small | 42,920 → 1,460 | 4,056 → 646 | 5,042 → 2,939 |
+| history | 428,576 → 1,460 | 19,468 → 646 | 20,454 → 8,131 |
+| fanout | 1,429,129 → 23,455 | 65,114 → 3,457 | 66,100 → 10,961 |
+| rich-history | 2,578,976 → 1,460 | 75,447 → 646 | 76,686 → 27,114 |
+
+First-three-phase means the measured Home, section and About phases, not every
+request in the document. Full native accounting is separately retained. Each
+sample makes seven native callable requests (fourteen in fanout); every warm
+Home has zero additional summary/card reads. Auth/Data Connect bootstrap replies
+remain intercepted and are not counted as native API transfer.
+
+The complete first-section list is fetched through the existing single
+`getSectionForUser` request with `content: "SECTION"`. This replaces the
+baseline's 305-byte gzip metadata body with 1,612 / 6,804 / 6,823 / 25,534 bytes
+for small/history/fanout/rich-history. There is no extra first-section HTTP call,
+but a future real backend must also execute the missing complete-list read.
+
+### Constrained timing trade-off
+
+Paired medians in milliseconds, **candidate minus baseline**, matched by pair
+identity. Negative is faster. The final column sums three separate readiness
+intervals, excluding automation gaps; it is not elapsed wall-clock journey time.
+
+| Case | Home, desktop / mobile | First section, desktop / mobile | Home + section + About, desktop / mobile |
+| --- | ---: | ---: | ---: |
+| small | +1.2 / −4.2 | +96.9 / +84.5 | **+85.9 / +77.1** |
+| history | −81.5 / −68.5 | +103.8 / +99.3 | **+22.3 / +43.3** |
+| fanout | −190.1 / −201.2 | +98.8 / +107.5 | **−97.3 / −98.6** |
+| rich-history | −368.1 / −351.1 | +202.5 / +201.5 | **−155.5 / −146.9** |
+
+This is the combined read/cache/chunk trade-off, not isolated causality from the
+smaller DTO. The prototype also stops loading the shared `sectionAccess` client
+module on Home, adding its 316-byte chunk to the first section's dependency set.
+Mobile loads twelve → thirteen section assets after the tap; desktop's hover
+starts the same twelve/thirteen assets just before the click. The old summary
+loader folds into the section chunk. Home itself loads thirteen → eleven assets
+and 276,792 → 276,492 encoded static-asset bytes. Pre-action intent work remains
+explicit in the raw accounting. A production wrapper added to the existing
+shared client module could retain that boundary; **its timing is unmeasured**.
+Do not call the small-case regression inherent to a card-only backend query, or
+subtract an assumed request latency to manufacture a corrected result.
+
+In the separate uncompressed constrained-desktop sensitivity cohorts, paired
+Home changes were −197.4 ms small and −12,901.7 ms rich-history; the respective
+three-action changes were −47.8 ms and −8,514.0 ms. These much larger numbers
+show why compression policy matters. They do not establish that a deployed API
+is uncompressed or promise those gains. Both sensitivity cases have independently
+bound reference clocks and payload hashes.
+
+### Decision
+
+**Do not ship this prototype as a general startup optimization.** The native
+transfer saving is established for these synthetic datasets, but gzip makes the
+small-case benefit negligible and the current combined prototype slows the next
+task. Even with this trade-off, the largest cases retain roughly 100–156 ms of
+constrained three-action improvement. Visiting further sections within the cache
+window would require more complete lists and reduce the cumulative saving.
+
+Keep the distinct six-field read as a scaling candidate. Before a shipping PR,
+confirm deployed response compression and representative Home response volumes,
+put its client wrapper in the existing shared module, preserve the section cache
+contract, and repeat the complete journey with that actual implementation.
+The existing small populated Dev baseline carried only 2,603 decoded event-list
+bytes, so this study does not establish urgency at current club volumes.
+Backend authorization, SQL execution, cache invalidation and deployment gates
+still need the separate implementation tests in the design document. No backend
+or application release is proposed here; #650 remains open.
+
+### Validation, negative control and evidence
+
+- 191 Node performance/transport/model controls and fourteen isolated cache tests
+  pass; root lint, root TypeScript and explicit prototype TypeScript checks pass.
+  Both optimized comparison builds pass with the existing Firebase mixed-import
+  notice. No deadline or dependency was changed.
+- A two-sample native smoke and all 32 pilot samples pass. An earlier smoke could
+  not launch Chromium in the execution sandbox and recorded zero samples; it is
+  retained separately. The browser then ran with the required process permission.
+- The deliberate transport control serves correct JSON with `route.fulfill`.
+  It fails `cold-home-must-use-one-native-call-per-event-section`. The fixture is
+  restored byte-for-byte before the final build/cohorts. No final sample is
+  dropped, replaced or rerun.
+- An independent offline postprocessor recomputes all 21 prespecified metrics,
+  every cell/pair statistic, response hashes and native server/Resource Timing/CDP
+  proofs from raw records. All match. The 1,440 pre-action asset-accounting windows
+  are checked separately. This is internal recomputation, not external review.
+- Full frontend/backend/SQL suites were not rerun locally because their inputs
+  are unchanged. Standard PR CI remains a separate check, not an assumed pass.
+
+Compact results: [650-home-card-transfer-results.json](650-home-card-transfer-results.json),
+SHA-256 `349d15ef6fddce1ba98ef5233d8daa816edb822fcdc7f4f040bd9fa2a0e87264`.
+The sealed local evidence directory is
+`.firebase/release-evidence/650-home-card-transfer-20261220-c757f53/`.
+It includes the pilots, failed launch, native negative control, all three final
+reports, both builds/graphs, source bindings, validation logs and recomputation.
+No real credentials, cloud data, phone tests or deployed changes participate.
+
+## Reproduction
+
+Use Node 24, a real local `npm ci` installation and the browser installed for the
+locked Playwright package. Keep every output new. Do not overlap builds/tests
+with timed browser samples.
+
+```sh
+node scripts/performance/home-card-transfer-build.mjs --output .firebase/performance/card-repro/assets
+node scripts/performance/home-card-transfer-browser.mjs --assets .firebase/performance/card-repro/assets --output .firebase/performance/card-repro/pilot.json --pilot true
+node scripts/performance/home-card-transfer-browser.mjs --assets .firebase/performance/card-repro/assets --output .firebase/performance/card-repro/gzip.json --pairs 5
+node scripts/performance/home-card-transfer-browser.mjs --assets .firebase/performance/card-repro/assets --output .firebase/performance/card-repro/small-identity.json --pairs 5 --compression identity --scenario small --profile slow --viewport desktop
+node scripts/performance/home-card-transfer-browser.mjs --assets .firebase/performance/card-repro/assets --output .firebase/performance/card-repro/rich-identity.json --pairs 5 --compression identity --scenario rich-history --profile slow --viewport desktop
+```
