@@ -39,7 +39,10 @@ objects in this payload. The recorder accepts no arbitrary fields or strings.
 Platform/Firebase logging can still attach its existing operational trace metadata
 outside the payload. Existing identifier-bearing Refresh success logging is
 removed; selected directory failures use the completion record instead of raw
-transport-error logs. Unrelated event logging is unchanged.
+transport-error logs. This removes this application's selected legacy logs; it
+does not suppress Firebase/SDK logging at the HTTP boundary. For example, an
+unchanged non-HttpsError can still be logged by the SDK. Unrelated event logging
+is unchanged.
 
 ## Stage boundaries
 
@@ -113,5 +116,73 @@ the scoped window/revision with existing platform metadata; retain no request
 body, contact data, credential or raw application log dump.
 
 This user-authorized Dev validation does not authorize Production deployment.
-No physical-phone test is needed. Results and the exact Dev release decision
-will be recorded after validation; #650 stays open.
+No physical-phone test is needed. #650 stays open.
+
+## Dev validation — 20 December 2026
+
+The user approved exact proposal `a9222fa1…` for runtime source `198ba001…`:
+all 85 Functions through the supported `deploy:functions` runner, preserving
+application settings, secrets and schedules, with 81 reviewed provider-default
+maximum resets. Of those fields, 79 were absent and the two file-finalizer fields
+reported 20. Approval explicitly accepted that a reset would not guarantee 20.
+There was no Hosting, Data Connect or Production deployment.
+
+All ten triggered CI checks passed on that source. Genuine full preflight passed
+and wrote its normal attestation. An extra outer warning wrapper subsequently
+exited 1 because it matched the audit's literal `0 warnings` summary. The genuine
+attestation was verified; no receipt, test, wrapper or deployment guard was
+modified to bypass this false positive.
+
+**The global rollout was partial.** The supported runner returned exit 0, but
+Firebase reported five HTTP 429 quota notices, only 81 successful-update lines
+and no final completion banner. Fresh metadata found 85 ACTIVE Functions, with
+82 changed revision/build/source/update fingerprints. `deleteMyAccount`,
+`finalizeSectionFileReplacement` and `finalizeSectionFileUpload` retained their
+old fingerprints. `unsubscribeAnnouncement` had a new revision despite lacking
+a success line. Exit 0 is not evidence of an all-85 successful rollout. No second
+deployment or raw retry was attempted.
+
+The two instrumented services are current:
+
+- `getSectionForUser`: `getsectionforuser-00086-deg`.
+- `getSectionMembersMerged`: `getsectionmembersmerged-00158-cil`.
+
+The read-only all-85 comparison found zero drift in the saved guard's supported
+application/managed environment, runtime/trigger, exact secret bindings, invoker,
+Scheduler and secret-metadata projections, allowing only the reviewed max resets
+and normal deployment provenance changes. Both unchanged file finalizers still
+explicitly report 20; the other 79 reset fields remain absent, which does not
+establish their effective caps. This is not archive/executable equality or a full IAM/Task-queue
+audit. Hosting still serves `6ec8bce2…`. The normal audit has zero failures
+(30 pass, four warnings, one skip). A bounded diagnostic read from 12:24 to
+12:35:10 UTC returned 31 ERROR records, all provider `UpdateFunction`
+quota/status-8 records, with no runtime-error records returned. The audit's
+20-record warning was capped, not the total. The three unchanged Functions and
+`unsubscribeAnnouncement` were ACTIVE/latest-only with zero state messages.
+These observations explain the warning's category, not every incomplete-update
+outcome, and the partial rollout is not described as all green.
+
+The existing administrator opened the directory, returned through Home, then
+used Refresh. All three calls returned HTTP 200; every view showed six of six
+members with Refresh enabled. Exactly three completion records on the new
+revisions passed the exact 13-field/10-stage validation, with no invalid record.
+Each had six candidates, six returned members and one successful Auth batch.
+Only aggregate DOM/resource timings and allowlisted records were retained; no
+member rows, contacts, arguments, headers, credentials or response bodies.
+Home was restored, with no cache/throttle override or network capture left on.
+
+[Sanitized observations](650-directory-handler-timing-dev.json):
+
+| Read | Handler total | Authorization | Rate limit | Population read | Member Auth verification |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Entry | 470.2 ms | 135.5 ms | 59.9 ms | 14.9 ms | 208.6 ms |
+| Warm return | 354.8 ms | 31.8 ms | 43.0 ms | 15.2 ms | 218.4 ms |
+| Refresh | 429.0 ms | 109.5 ms | 45.5 ms | 40.3 ms | 216.4 ms |
+
+Auth verification is the largest measured stage in these three six-member Dev
+reads. Merge/projection took less than 1 ms. Stages overlap and are not additive;
+these are serial unthrottled observations, not a benchmark, SLA or Production
+attribution. Production's larger roster and batch count remain unmeasured at
+this stage. No skipped verification, extra concurrency, longer private cache or
+compression change follows from these observations. The instrumentation is
+validated in Dev; the partial global rollout remains an operational follow-up.
