@@ -34,5 +34,7 @@ export function installSyntheticTransport(
   options?: {
     journey?: 'member' | 'admin' | 'public' | 'guest' | 'register' | 'reset';
     deployment?: 'measurement' | 'recovery';
+    administrator?: boolean;
+    offlineAuthIframe?: boolean;
   },
 ): Promise<void>;
