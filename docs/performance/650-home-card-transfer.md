@@ -211,6 +211,53 @@ Backend authorization, SQL execution, cache invalidation and deployment gates
 still need the separate implementation tests in the design document. No backend
 or application release is proposed here; #650 remains open.
 
+### Follow-up: deployed Home observations — 20 December 2026
+
+The user then authorized confirming deployed response compression and current
+Home volumes, read-only. Existing signed-in administrator sessions were used on
+member-facing Home in Dev and Production; no temporary accounts, fixtures or
+manual API fanout were needed. Both public manifests still identify `6ec8bce2`.
+
+| Current Home account | Accessible event sections | Event rows | Upcoming / past | Exact JSON body | Content-Encoding |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Production administrator | 1 | 1 | 0 / 1 | **629 bytes** | absent |
+| Dev administrator | 1 | 3 | 0 / 3 | **1,142 bytes** | absent |
+
+The observed responses use HTTP/3 and are complete HTTP 200 POSTs, not cached.
+Content-Length, original decoded UTF-8 JSON length and encoded/decoded CDP
+data-event sums agree in each environment. These particular bodies are
+uncompressed. CDP's loading-finished totals are 645/1,158 bytes and are separately
+labelled framing/accounting observations, not JSON sizes or packet captures.
+They must not be compared directly with the local HTTP/1.1 transfer totals.
+
+Two fresh-document observations per environment reproduce the same payloads.
+One Production capture has an event-buffer truncation flag: its completed
+response/header/body observations remain valid, but it is not a complete request
+census. The other Production capture and both retained Dev captures are not
+truncated. A preceding truncated Dev setup trace supplied no retained payload
+summary; a preceding soft Production navigation independently showed 629 bytes.
+There is no timed live cohort or Production speedup claim.
+
+**Decision confirmed for the exercised current scope: defer the new backend
+query.** Both existing Home responses are too small to justify this additional
+API/cache path. Absence of compression on these small bodies does not prove
+compression is disabled globally, a threshold or what would happen with a large
+response. One account per environment, no upcoming events and one accessible
+event section do not represent every member/access group or future workloads.
+Larger-response compression remains untested without inventing live data; it is
+not necessary to justify deferral at the observed sizes.
+
+Only aggregate counts/byte lengths and four whitelisted response headers were
+retained in [650-home-response-observations.json](650-home-response-observations.json).
+Bodies were counted transiently within the browser tool; no event text, IDs,
+personal fields, request/Auth headers or credentials were saved. This record is
+a sanitized CUA/CDP transcription, not an independent HAR. Network inspection is
+disabled, and both existing sessions remain signed in on Home. No throttles or
+cache overrides were applied by the audit, and there were no operator business
+or configuration writes. Ordinary Auth/server bookkeeping may remain.
+The separate local evidence directory is
+`.firebase/release-evidence/650-home-live-readcheck-20261220-6ec8bce2/`.
+
 ### Validation, negative control and evidence
 
 - 191 Node performance/transport/model controls and fourteen isolated cache tests
@@ -237,7 +284,9 @@ The sealed local evidence directory is
 `.firebase/release-evidence/650-home-card-transfer-20261220-c757f53/`.
 It includes the pilots, failed launch, native negative control, all three final
 reports, both builds/graphs, source bindings, validation logs and recomputation.
-No real credentials, cloud data, phone tests or deployed changes participate.
+The synthetic cohorts use no real credentials or cloud data. The later deployed
+check retains the sanitized live counts described above in its separate archive.
+Neither scope includes physical-phone tests or a deployment.
 
 ## Reproduction
 
