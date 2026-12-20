@@ -28,13 +28,16 @@ jobs:
         run: node .github/scripts/fail-on-warning-output.mjs -- npm run lint
 
       - name: Test chunk safety and performance-harness controls
-        run: node .github/scripts/fail-on-warning-output.mjs -- node --test e2e/performance/startup/*.test.mjs e2e/performance/section-intent/*.test.mjs e2e/performance/event-communications/*.test.mjs e2e/performance/event-description/*.test.mjs e2e/performance/home-history/*.test.mjs
+        run: node .github/scripts/fail-on-warning-output.mjs -- node --test e2e/performance/startup/*.test.mjs e2e/performance/section-intent/*.test.mjs e2e/performance/event-communications/*.test.mjs e2e/performance/event-description/*.test.mjs e2e/performance/home-history/*.test.mjs e2e/performance/member-directory/*.test.mjs
 
       - name: Run root build
         run: node .github/scripts/fail-on-warning-output.mjs -- npm run build
 
       - name: Install functions dependencies
         run: npm ci --prefix functions
+
+      - name: Test member-directory dependency contracts
+        run: node .github/scripts/fail-on-warning-output.mjs -- node functions/node_modules/vitest/vitest.mjs run --config scripts/performance/member-directory-backend.vitest.config.mjs
 
       - name: Run functions lint
         run: node .github/scripts/fail-on-warning-output.mjs -- npm --prefix functions run lint
