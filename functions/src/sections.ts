@@ -1,7 +1,7 @@
 import { currentAuthorization } from "./currentAuthorization";
 import * as firebaseAdmin from "firebase-admin";
 import { hasCurrentProfileReview } from "./memberReviewRules";
-import { onCall, HttpsError } from "firebase-functions/v2/https";
+import { onCall, HttpsError, type CallableRequest } from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 import { requireEnabled, requireString, handleFunctionError, validateUUID } from "./helpers";
 import { enforceRateLimit } from "./rateLimiter";
@@ -22,6 +22,15 @@ import {
 import { FUNCTIONS_REGION } from "./constants";
 import { linkHasPurpose, resolveSectionAccess, requireSectionModerator } from "./sectionAccess";
 import { caseInsensitiveContainsPattern } from "./dataConnectSearch";
+import { createDirectoryTiming, type DirectoryTiming, type DirectoryTimingStage } from "./directoryTiming";
+
+function directoryStage<T>(timing: DirectoryTiming | undefined, stage: DirectoryTimingStage, action: () => Promise<T>): Promise<T> {
+  return timing ? timing.measure(stage, action) : action();
+}
+
+function directorySyncStage<T>(timing: DirectoryTiming | undefined, stage: DirectoryTimingStage, action: () => T): T {
+  return timing ? timing.measureSync(stage, action) : action();
+}
 
 export interface SectionMemberResponse {
   id: string;
@@ -61,10 +70,12 @@ function toSectionMemberResponse(u: {
 }
 
 /** Auth batch lookups fail closed; missing/unverified accounts never enter the directory. */
-async function verifiedDirectoryMembers(members: SectionMemberResponse[]): Promise<SectionMemberResponse[]> {
+async function verifiedDirectoryMembers(members: SectionMemberResponse[], timing?: DirectoryTiming): Promise<SectionMemberResponse[]> {
   const verified = new Set<string>();
   for (let offset = 0; offset < members.length; offset += 100) {
-    const result = await firebaseAdmin.auth().getUsers(members.slice(offset, offset + 100).map(({ id }) => ({ uid: id })));
+    const batch = members.slice(offset, offset + 100).map(({ id }) => ({ uid: id }));
+    const read = () => firebaseAdmin.auth().getUsers(batch);
+    const result = await (timing ? timing.authBatch(batch.length, read) : read());
     for (const user of result.users) if (user.emailVerified) verified.add(user.uid);
   }
   return members.filter((member) => verified.has(member.id));
@@ -90,56 +101,62 @@ async function loadSectionMemberPopulation(
   sectionId: string,
   callerUid: string,
   callerIsAdmin = false,
-  requestedIds?: ReadonlySet<string>
+  requestedIds?: ReadonlySet<string>,
+  timing?: DirectoryTiming
 ): Promise<SectionMemberResponse[]> {
-  const [sectionResult, membersResult, callerGroupsResult, userStatusResult] = await Promise.all([
-    getSectionById({ id: sectionId }),
-    getSectionMembers({ sectionId }),
-    getUserAccessGroupsById({ userId: callerUid }),
-    getUserMembershipStatus({ id: callerUid }),
-  ]);
+  const sectionData = await directoryStage(timing, "access", async () => {
+    const [sectionResult, membersResult, callerGroupsResult, userStatusResult] = await Promise.all([
+      directoryStage(timing, "sectionRead", () => getSectionById({ id: sectionId })),
+      directoryStage(timing, "populationRead", () => getSectionMembers({ sectionId })),
+      directoryStage(timing, "callerGroupsRead", () => getUserAccessGroupsById({ userId: callerUid })),
+      directoryStage(timing, "callerStatusRead", () => getUserMembershipStatus({ id: callerUid })),
+    ]);
 
-  const section = sectionResult.data?.section;
-  if (!section) {
-    throw new HttpsError("not-found", "Section not found");
-  }
-
-  const purposeLinks = section.purposeLinks ?? [];
-  const accessGroupIds = new Set(
-    purposeLinks
-      .filter((pl) => linkHasPurpose(pl, "ACCESS") || linkHasPurpose(pl, "MODERATOR"))
-      .map((pl) => pl.userGroup.id)
-  );
-  const callerGroupIds = new Set(
-    (callerGroupsResult.data?.user?.userGroups || []).map((ug: { userGroup: { id: string } }) => ug.userGroup.id)
-  );
-  const canAccess = [...accessGroupIds].some((id) => callerGroupIds.has(id));
-  let canAccessByStatus = false;
-  if (!canAccess) {
-    const sectionData = membersResult.data?.section;
-    const userStatus = userStatusResult.data?.user?.membershipStatus;
-    if (userStatus && sectionData?.purposeLinks?.length) {
-      canAccessByStatus = sectionData.purposeLinks.some(
-        (rel) =>
-          (linkHasPurpose(rel, "ACCESS") || linkHasPurpose(rel, "MODERATOR")) &&
-          (rel.userGroup.membershipStatuses?.includes(userStatus) ?? false)
-      );
+    const section = sectionResult.data?.section;
+    if (!section) {
+      throw new HttpsError("not-found", "Section not found");
     }
-  }
 
-  if (!callerIsAdmin && !canAccess && !canAccessByStatus) {
-    throw new HttpsError("permission-denied", "You do not have permission to view this section");
-  }
+    const purposeLinks = section.purposeLinks ?? [];
+    const accessGroupIds = new Set(
+      purposeLinks
+        .filter((pl) => linkHasPurpose(pl, "ACCESS") || linkHasPurpose(pl, "MODERATOR"))
+        .map((pl) => pl.userGroup.id)
+    );
+    const callerGroupIds = new Set(
+      (callerGroupsResult.data?.user?.userGroups || []).map((ug: { userGroup: { id: string } }) => ug.userGroup.id)
+    );
+    const canAccess = [...accessGroupIds].some((id) => callerGroupIds.has(id));
+    let canAccessByStatus = false;
+    if (!canAccess) {
+      const sectionData = membersResult.data?.section;
+      const userStatus = userStatusResult.data?.user?.membershipStatus;
+      if (userStatus && sectionData?.purposeLinks?.length) {
+        canAccessByStatus = sectionData.purposeLinks.some(
+          (rel) =>
+            (linkHasPurpose(rel, "ACCESS") || linkHasPurpose(rel, "MODERATOR")) &&
+            (rel.userGroup.membershipStatuses?.includes(userStatus) ?? false)
+        );
+      }
+    }
 
-  return mergeVerifiedSectionPopulation(membersResult.data?.section, requestedIds);
+    if (!callerIsAdmin && !canAccess && !canAccessByStatus) {
+      throw new HttpsError("permission-denied", "You do not have permission to view this section");
+    }
+    return membersResult.data?.section;
+  });
+
+  return mergeVerifiedSectionPopulation(sectionData, requestedIds, timing);
 }
 
 /** Reused only after the caller's current section access has been verified. */
 async function mergeVerifiedSectionPopulation(
   sectionData: Awaited<ReturnType<typeof getSectionMembers>>["data"]["section"],
-  requestedIds?: ReadonlySet<string>
+  requestedIds?: ReadonlySet<string>,
+  timing?: DirectoryTiming
 ): Promise<SectionMemberResponse[]> {
   if (!sectionData) {
+    timing?.candidates(0);
     return [];
   }
 
@@ -150,50 +167,57 @@ async function mergeVerifiedSectionPopulation(
   // population also backs the booking wizard's "sit next to" picker, which needs the event's
   // actual eligible population, not a member/access distinction that doesn't apply to EVENTS
   // sections.
-  const links = sectionData.purposeLinks ?? [];
-  const memberLinks = links.filter((p) => linkHasPurpose(p, "MEMBER"));
-  const sourceLinks =
-    memberLinks.length > 0
-      ? memberLinks
-      : sectionData.type === SectionType.EVENTS
-        ? links.filter((p) => linkHasPurpose(p, "ACCESS") || linkHasPurpose(p, "MODERATOR"))
-        : [];
+  const { statuses, explicitMap } = directorySyncStage(timing, "mergeProjection", () => {
+    const links = sectionData.purposeLinks ?? [];
+    const memberLinks = links.filter((p) => linkHasPurpose(p, "MEMBER"));
+    const sourceLinks =
+      memberLinks.length > 0
+        ? memberLinks
+        : sectionData.type === SectionType.EVENTS
+          ? links.filter((p) => linkHasPurpose(p, "ACCESS") || linkHasPurpose(p, "MODERATOR"))
+          : [];
 
-  const statuses = new Set<string>();
-  const explicitMap = new Map<string, SectionMemberResponse>();
+    const statuses = new Set<string>();
+    const explicitMap = new Map<string, SectionMemberResponse>();
 
-  for (const rel of sourceLinks) {
-    const group = (rel as { userGroup: { membershipStatuses?: string[]; users: Array<{ user: RawSectionMemberUser }> } })
-      .userGroup;
-    if (group.membershipStatuses) {
-      group.membershipStatuses.forEach((s: string) => statuses.add(s));
-    }
-    if ((group.users?.length ?? 0) >= 5000) throw new HttpsError("resource-exhausted", "Directory is too large to load safely");
-    for (const uag of group.users || []) {
-      const u = uag.user;
-      if (!explicitMap.has(u.id)) {
-        explicitMap.set(u.id, toSectionMemberResponse(u));
+    for (const rel of sourceLinks) {
+      const group = (rel as { userGroup: { membershipStatuses?: string[]; users: Array<{ user: RawSectionMemberUser }> } })
+        .userGroup;
+      if (group.membershipStatuses) {
+        group.membershipStatuses.forEach((s: string) => statuses.add(s));
+      }
+      if ((group.users?.length ?? 0) >= 5000) throw new HttpsError("resource-exhausted", "Directory is too large to load safely");
+      for (const uag of group.users || []) {
+        const u = uag.user;
+        if (!explicitMap.has(u.id)) {
+          explicitMap.set(u.id, toSectionMemberResponse(u));
+        }
       }
     }
-  }
+    return { statuses, explicitMap };
+  });
 
   // Name chunks use the identical roster rules but need verify only their own
   // requested members. The full directory still verifies its entire population.
-  const verifyPopulation = (members: SectionMemberResponse[]) => verifiedDirectoryMembers(
-    requestedIds ? members.filter((member) => requestedIds.has(member.id)) : members
-  );
+  const verifyPopulation = (members: SectionMemberResponse[]) => {
+    const candidates = requestedIds ? members.filter((member) => requestedIds.has(member.id)) : members;
+    timing?.candidates(candidates.length);
+    return directoryStage(timing, "authVerification", () => verifiedDirectoryMembers(candidates, timing));
+  };
   if (statuses.size === 0) {
     return verifyPopulation(Array.from(explicitMap.values()));
   }
 
-  const listResult = await listUsers();
+  const listResult = await directoryStage(timing, "inheritanceRead", () => listUsers());
   const users = (listResult.data?.users || []) as RawSectionMemberUser[];
-  if (users.length >= 5000) throw new HttpsError("resource-exhausted", "Directory is too large to load safely");
-  for (const u of users) {
-    if (statuses.has(u.membershipStatus) && !explicitMap.has(u.id)) {
-      explicitMap.set(u.id, toSectionMemberResponse(u));
+  directorySyncStage(timing, "mergeProjection", () => {
+    if (users.length >= 5000) throw new HttpsError("resource-exhausted", "Directory is too large to load safely");
+    for (const u of users) {
+      if (statuses.has(u.membershipStatus) && !explicitMap.has(u.id)) {
+        explicitMap.set(u.id, toSectionMemberResponse(u));
+      }
     }
-  }
+  });
 
   return verifyPopulation(Array.from(explicitMap.values()));
 }
@@ -205,21 +229,36 @@ async function mergeVerifiedSectionPopulation(
 export const getSectionMembersMerged = onCall(
   { region: FUNCTIONS_REGION },
   async (request) => {
-    await requireEnabled(request);
-    await enforceRateLimit("getSectionMembersMerged", request.auth!.uid);
-    const sectionId = requireString(request.data?.sectionId, "sectionId");
-    const callerUid = request.auth!.uid;
-
+    const timing = createDirectoryTiming("members-refresh");
     try {
-      const members = await loadSectionMemberPopulation(sectionId, callerUid, currentAuthorization(request).isAdmin);
-      logger.info(`getSectionMembersMerged: sectionId=${sectionId}, caller=${callerUid}, count=${members.length}`);
-      return { members };
-    } catch (e: unknown) {
-      if (e instanceof HttpsError) throw e;
-      handleFunctionError(e as Error, "getSectionMembersMerged");
+      await directoryStage(timing, "authorization", () => requireEnabled(request));
+      await directoryStage(timing, "rateLimit", () => enforceRateLimit("getSectionMembersMerged", request.auth!.uid));
+      return await getSectionMembersMergedCore(request, timing);
+    } catch (error: unknown) {
+      timing.outcome("error", error);
+      throw error;
+    } finally {
+      timing.finish();
     }
   }
 );
+
+async function getSectionMembersMergedCore(request: CallableRequest, timing: DirectoryTiming) {
+  const sectionId = requireString(request.data?.sectionId, "sectionId");
+  const callerUid = request.auth!.uid;
+
+  try {
+    const members = await loadSectionMemberPopulation(sectionId, callerUid, currentAuthorization(request).isAdmin, undefined, timing);
+    timing.returned(members.length);
+    timing.outcome("success");
+    return { members };
+  } catch (error: unknown) {
+    if (error instanceof HttpsError) throw error;
+    // Keep the existing client error without logging identifiers or transport
+    // error objects. The request-local completion record supplies fixed metadata.
+    throw new HttpsError("internal", "Internal server error");
+  }
+}
 
 /** Resolve seating labels from the same verified section population as the directory. */
 export const getSectionMemberNamesByIds = onCall(
@@ -413,62 +452,84 @@ export type SectionInitialContent =
 export const getSectionForUser = onCall(
   { region: FUNCTIONS_REGION },
   async (request): Promise<SectionForUserResponse> => {
-    await requireEnabled(request);
-    const sectionId = requireString(request.data?.sectionId, "sectionId");
-    const content = request.data?.content;
-    if (content !== undefined && content !== "SECTION" && content !== "EVENT") {
-      throw new HttpsError("invalid-argument", "content must be SECTION or EVENT");
-    }
-    const eventId = content === "EVENT" ? requireString(request.data?.eventId, "eventId") : undefined;
-    if (content !== "EVENT" && request.data?.eventId !== undefined) {
-      throw new HttpsError("invalid-argument", "eventId requires EVENT content");
-    }
-    const callerUid = request.auth!.uid;
-    const callerIsAdmin = currentAuthorization(request).isAdmin;
-
+    // Section type is authoritative only after access resolution. Early SECTION
+    // failures are marked unresolved; resolved EVENTS and metadata reads emit none.
+    const timing = request.data?.content === "SECTION" ? createDirectoryTiming("section-content") : undefined;
     try {
-      const { section, hasAccess, canModerate } = await resolveSectionAccess(sectionId, callerUid);
-      if (!callerIsAdmin && !hasAccess) {
-        return { section: null, hasAccess: false, canModerate: false };
-      }
-      const response: SectionForUserResponse = { section, hasAccess: true, canModerate: callerIsAdmin || canModerate };
-      // The request selects a surface, never its section type or authority. All
-      // metadata-only callers retain the existing cheap, backwards-compatible path.
-      const kind = content === "EVENT"
-        ? section.type === SectionType.EVENTS ? "EVENT" : undefined
-        : content === "SECTION" && section.type === SectionType.MEMBERS ? "MEMBERS"
-          : content === "SECTION" && section.type === SectionType.EVENTS ? "EVENTS" : undefined;
-      if (!kind) return response;
-      try {
-        if (kind === "MEMBERS") {
-          await enforceRateLimit("getSectionMembersMerged", callerUid);
-          const result = await getSectionMembers({ sectionId });
-          response.content = { kind, status: "ready", members: await mergeVerifiedSectionPopulation(result.data?.section) };
-        } else if (kind === "EVENTS") {
-          const result = await getEventsForSection({ sectionId });
-          response.content = { kind, status: "ready", events: result.data?.section?.events ?? [] };
-        } else {
-          const result = await getEventById({ id: eventId! });
-          const event = result.data?.event;
-          if (!event || validateUUID(event.section.id) !== validateUUID(sectionId)) {
-            throw new HttpsError("not-found", "Event not found in this section");
-          }
-          response.content = { kind, status: "ready", event: visibleMemberEvent(event) };
-        }
-      } catch (error: unknown) {
-        // A content outage must not discard verified metadata or tempt callers
-        // into repeating a saved write. Targeted read-only retries remain valid.
-        if (error instanceof HttpsError) logger.warn("getSectionForUser content unavailable", { kind, code: error.code });
-        else logger.error("getSectionForUser content read failed", { kind, error });
-        response.content = { kind, status: "error" };
-      }
-      return response;
-    } catch (e: unknown) {
-      if (e instanceof HttpsError) throw e;
-      handleFunctionError(e as Error, "getSectionForUser");
+      await directoryStage(timing, "authorization", () => requireEnabled(request));
+      return await getSectionForUserCore(request, timing);
+    } catch (error: unknown) {
+      timing?.outcome("error", error);
+      throw error;
+    } finally {
+      timing?.finish();
     }
   }
 );
+
+async function getSectionForUserCore(request: CallableRequest, timing?: DirectoryTiming): Promise<SectionForUserResponse> {
+  const sectionId = requireString(request.data?.sectionId, "sectionId");
+  const content = request.data?.content;
+  if (content !== undefined && content !== "SECTION" && content !== "EVENT") {
+    throw new HttpsError("invalid-argument", "content must be SECTION or EVENT");
+  }
+  const eventId = content === "EVENT" ? requireString(request.data?.eventId, "eventId") : undefined;
+  if (content !== "EVENT" && request.data?.eventId !== undefined) {
+    throw new HttpsError("invalid-argument", "eventId requires EVENT content");
+  }
+  const callerUid = request.auth!.uid;
+  const callerIsAdmin = currentAuthorization(request).isAdmin;
+
+  try {
+    const { section, hasAccess, canModerate } = await directoryStage(timing, "access", () => resolveSectionAccess(sectionId, callerUid));
+    if (section.type === SectionType.MEMBERS) timing?.members();
+    else timing?.suppress();
+    if (!callerIsAdmin && !hasAccess) {
+      timing?.outcome("denied");
+      return { section: null, hasAccess: false, canModerate: false };
+    }
+    const response: SectionForUserResponse = { section, hasAccess: true, canModerate: callerIsAdmin || canModerate };
+    // The request selects a surface, never its section type or authority. All
+    // metadata-only callers retain the existing cheap, backwards-compatible path.
+    const kind = content === "EVENT"
+      ? section.type === SectionType.EVENTS ? "EVENT" : undefined
+      : content === "SECTION" && section.type === SectionType.MEMBERS ? "MEMBERS"
+        : content === "SECTION" && section.type === SectionType.EVENTS ? "EVENTS" : undefined;
+    if (!kind) return response;
+    try {
+      if (kind === "MEMBERS") {
+        await directoryStage(timing, "rateLimit", () => enforceRateLimit("getSectionMembersMerged", callerUid));
+        const result = await directoryStage(timing, "populationRead", () => getSectionMembers({ sectionId }));
+        const members = await mergeVerifiedSectionPopulation(result.data?.section, undefined, timing);
+        timing?.returned(members.length);
+        timing?.outcome("success");
+        response.content = { kind, status: "ready", members };
+      } else if (kind === "EVENTS") {
+        const result = await getEventsForSection({ sectionId });
+        response.content = { kind, status: "ready", events: result.data?.section?.events ?? [] };
+      } else {
+        const result = await getEventById({ id: eventId! });
+        const event = result.data?.event;
+        if (!event || validateUUID(event.section.id) !== validateUUID(sectionId)) {
+          throw new HttpsError("not-found", "Event not found in this section");
+        }
+        response.content = { kind, status: "ready", event: visibleMemberEvent(event) };
+      }
+    } catch (error: unknown) {
+      // A content outage must not discard verified metadata or tempt callers
+      // into repeating a saved write. Targeted read-only retries remain valid.
+      if (kind === "MEMBERS") timing?.outcome("content-error", error);
+      else if (error instanceof HttpsError) logger.warn("getSectionForUser content unavailable", { kind, code: error.code });
+      else logger.error("getSectionForUser content read failed", { kind, error });
+      response.content = { kind, status: "error" };
+    }
+    return response;
+  } catch (e: unknown) {
+    if (e instanceof HttpsError) throw e;
+    if (timing) throw new HttpsError("internal", "Internal server error");
+    handleFunctionError(e as Error, "getSectionForUser");
+  }
+}
 
 export interface SectionEventsForUserResponse {
   events: NonNullable<Awaited<ReturnType<typeof getEventsForSection>>["data"]["section"]>["events"];
