@@ -1,0 +1,126 @@
+{
+  "schema": "sodc-home-response-observations/v1",
+  "dateUtc": "2026-12-20",
+  "classification": "Sanitized CUA/CDP observations; not a raw HAR or independent network trace",
+  "scope": {
+    "accounts": "One existing signed-in administrator account per environment, using member-facing Home",
+    "accessibleEventSectionsPerAccount": 1,
+    "operation": "getSectionEventsForUser",
+    "requests": "Only natural Home requests; no manual fanout or other-user inventory",
+    "physicalPhoneTesting": false,
+    "businessOrConfigurationWrites": false,
+    "deployment": false,
+    "throttleOrCacheOverridesAppliedByAudit": false,
+    "cleanup": "Network inspection disabled; both original sessions left signed in on Home"
+  },
+  "deployedFrontends": {
+    "production": {
+      "gitSha": "6ec8bce28feb9888a63d40fa066b36f01b8f696d",
+      "builtAt": "2026-12-19T23:16:09.289Z",
+      "publicManifestSha256": "6098c3d7680b001dbae878d2b55cb0186ccc1896c2688d60b031f2b91b996623"
+    },
+    "dev": {
+      "gitSha": "6ec8bce28feb9888a63d40fa066b36f01b8f696d",
+      "builtAt": "2026-12-19T17:58:28.883Z",
+      "publicManifestSha256": "30cffe3d1f66ca8478c43b33ab2a099a6cd83b1e8f0867cde562dc5179ff696c"
+    }
+  },
+  "responseDefinitions": {
+    "production": {
+      "method": "POST",
+      "status": 200,
+      "protocol": "h3",
+      "fromCache": false,
+      "complete": true,
+      "headers": {
+        "content-encoding": null,
+        "content-length": "629",
+        "content-type": "application/json; charset=utf-8",
+        "vary": "Origin"
+      },
+      "originalDecodedJsonUtf8Bytes": 629,
+      "decodedDataEventBytes": 629,
+      "encodedDataEventBytes": 629,
+      "loadingFinishedEncodedBytes": 645,
+      "eventRows": 1,
+      "upcoming": 0,
+      "past": 1,
+      "ongoing": 0,
+      "aggregateDescriptionUtf8Bytes": 136
+    },
+    "dev": {
+      "method": "POST",
+      "status": 200,
+      "protocol": "h3",
+      "fromCache": false,
+      "complete": true,
+      "headers": {
+        "content-encoding": null,
+        "content-length": "1142",
+        "content-type": "application/json; charset=utf-8",
+        "vary": "Origin"
+      },
+      "originalDecodedJsonUtf8Bytes": 1142,
+      "decodedDataEventBytes": 1142,
+      "encodedDataEventBytes": 1142,
+      "loadingFinishedEncodedBytes": 1158,
+      "eventRows": 3,
+      "upcoming": 0,
+      "past": 3,
+      "ongoing": 0,
+      "aggregateDescriptionUtf8Bytes": 13
+    }
+  },
+  "freshDocumentCaptures": [
+    {
+      "environment": "dev",
+      "capturedAt": "2026-12-20T09:04:05.682Z",
+      "responseDefinition": "dev",
+      "scopedSuccessfulPostResponsesObserved": 1,
+      "scopedOptions204ResponsesObserved": 1,
+      "eventBufferTruncated": false,
+      "hasMore": false
+    },
+    {
+      "environment": "production",
+      "capturedAt": "2026-12-20T09:04:35.303Z",
+      "responseDefinition": "production",
+      "scopedSuccessfulPostResponsesObserved": 1,
+      "scopedOptions204ResponsesObserved": 1,
+      "eventBufferTruncated": true,
+      "hasMore": false,
+      "limit": "Observed completed response/header/body values are retained; the truncated stream cannot establish a complete request census"
+    },
+    {
+      "environment": "production",
+      "capturedAt": "2026-12-20T09:04:36.080Z",
+      "responseDefinition": "production",
+      "scopedSuccessfulPostResponsesObserved": 1,
+      "scopedOptions204ResponsesObserved": 0,
+      "eventBufferTruncated": false,
+      "hasMore": false
+    },
+    {
+      "environment": "dev",
+      "capturedAt": "2026-12-20T09:04:46.874Z",
+      "responseDefinition": "dev",
+      "scopedSuccessfulPostResponsesObserved": 1,
+      "scopedOptions204ResponsesObserved": 1,
+      "eventBufferTruncated": false,
+      "hasMore": false
+    }
+  ],
+  "setupObservations": [
+    "A natural Production event-page-to-Home navigation independently returned the same 629-byte/one-past-event response; it is not a fresh-document sample and its exact timestamp/method were not retained.",
+    "An initial Dev reload had a truncated event buffer. No response body or payload summary from that attempt was retained; it is not used as a complete capture."
+  ],
+  "interpretation": [
+    "Both observed Home payloads were uncompressed: Content-Encoding was absent and Content-Length, exact decoded UTF-8 body length and encoded/decoded data-event sums agree.",
+    "CDP loadingFinished encoded totals include different framing/accounting; 645/1158 are not the JSON-body lengths and are not packet captures.",
+    "These small existing responses cannot establish whether larger responses would be compressed automatically, a threshold, or behavior under a different Accept-Encoding/client/protocol.",
+    "The current observed volumes do not justify adding a Home-only backend query. Keep that query as a scaling option, with no general startup gain claimed.",
+    "Both accounts have no upcoming events and one accessible event section. This is not a census or representative sample of every member/access group, and it does not measure larger histories, real mobile hardware or latency gains.",
+    "Only counts, byte totals and whitelisted response headers are retained. Event identifiers, titles, descriptions, email addresses, auth/request headers and response bodies are not retained. Bodies were parsed only transiently in the browser tool.",
+    "Normal Auth/server technical bookkeeping from ordinary browsing was not suppressed. No operator business writes, sends, payments, fixtures, account changes, deployments or configuration changes were included."
+  ]
+}
