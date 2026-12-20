@@ -12,7 +12,11 @@
     "lib/deploy/functions/validate.js": "162e07d3a451221cc902fdb8f9178ed05c8ec076c6de4e81a8ae19a56d1e814b",
     "lib/gcp/cloudscheduler.js": "ee627631734ae491096aa887d7f81b952c28d811750a8d961acade73ffe86ac2",
     "lib/gcp/proto.js": "461e5b1bf0b223064ed5c4530a8e29a856a9118d40fea5386b099cd9eda02676",
-    "lib/deploy/functions/release/fabricator.js": "f65985ce60ce8e97b9a50d4c59ce132a3b0683841ffbb9f49a8499db53f23544"
+    "lib/deploy/functions/release/fabricator.js": "f65985ce60ce8e97b9a50d4c59ce132a3b0683841ffbb9f49a8499db53f23544",
+    "lib/command.js": "3e8aed18e064863bf967a1d210e214893e35d897f36f47925f03801caba60729",
+    "lib/deploy/index.js": "9242540d8b71560fea7a78e69a0dfc13f8dea23a6d2d04b6832e41da93dc6c11",
+    "lib/deploy/functions/release/index.js": "0fcc4c5b58685d12054ae096c115ae0135c2eedf174cf01115c6ad1c014728ae",
+    "lib/deploy/functions/release/planner.js": "d5dfdb9a278f64dfcc568afb9086675760bb5de42b5f2f93d40848f30917b06e"
   },
   "appBaseUrls": {
     "dev": "https://sodc-web.web.app",

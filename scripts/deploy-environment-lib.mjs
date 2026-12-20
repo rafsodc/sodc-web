@@ -325,6 +325,12 @@ export function createDeploymentPlan(environment, gitSha) {
       kind: "guarded-functions-deploy",
     },
     {
+      id: "functions-completion-before-hosting",
+      stage: "hosting",
+      label: "Verify complete Functions CLI outcomes before publishing the UI",
+      kind: "functions-completion-verify",
+    },
+    {
       id: "functions-creation-before-hosting",
       stage: "hosting",
       label: "Confirm reviewed Function creations before publishing the UI",

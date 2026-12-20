@@ -54,7 +54,7 @@ export async function hashDirectory(directory) {
   return digest(files);
 }
 
-async function reviewedSourceFingerprint(root) {
+export async function reviewedSourceFingerprint(root) {
   const entries = command("git", ["ls-tree", "-r", "-z", "HEAD"], { cwd: root }).split("\0").filter(Boolean);
   const hashes = [];
   for (const entry of entries) {
