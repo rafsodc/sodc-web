@@ -168,6 +168,23 @@ describe("Fabricator pass-through and coverage", () => {
     const emit = vi.fn(async () => { throw new Error("PRIVATE_SINK_ERROR"); }), current = fixture(undefined, context(), emit);
     await current.instance.applyPlan(plan()); expect(emit).toHaveBeenCalledOnce();
   });
+  it("contains a throwing sink during synchronous plan rejection without dispatch", () => {
+    const sinkError = new Error("PRIVATE_SINK_ERROR"), emit = vi.fn(() => { throw sinkError; });
+    const current = fixture(undefined, context(), emit), input = plan();
+    input.default.endpointsToDelete.push(endpoint());
+    let caught; try { current.instance.applyPlan(input); } catch (error) { caught = error; }
+    expect(caught).not.toBe(sinkError); expect(caught?.message).toBe("functions-deploy-plan-rejected");
+    expect(current.original).not.toHaveBeenCalled(); expect(emit).toHaveBeenCalledOnce();
+    expect(emit.mock.calls[0]).toEqual([witness(context(), { status: "REJECTED", reason: "plan-rejected", endpoints: [] })]);
+  });
+  it("contains a throwing sink during synchronous vendor failure without replacing its error", () => {
+    const originalError = new Error("PRIVATE_VENDOR_ERROR"), sinkError = new Error("PRIVATE_SINK_ERROR");
+    const emit = vi.fn(() => { throw sinkError; }), current = fixture(() => { throw originalError; }, context(), emit);
+    let caught; try { current.instance.applyPlan(plan()); } catch (error) { caught = error; }
+    expect(caught).toBe(originalError); expect(caught).not.toBe(sinkError);
+    expect(current.original).toHaveBeenCalledOnce(); expect(emit).toHaveBeenCalledOnce();
+    expect(emit.mock.calls[0]).toEqual([witness(context(), { status: "PARTIAL", reason: "apply-plan-threw", endpoints: [{ id: "existingFn", operation: "update", outcome: "missing" }] })]);
+  });
   it("emits a second rejected record and refuses a second plan before dispatch", async () => {
     let release; const pending = new Promise(resolve => { release = resolve; }), current = fixture(() => pending);
     const first = current.instance.applyPlan(plan());

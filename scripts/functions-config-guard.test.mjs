@@ -498,6 +498,46 @@ describe("reviewed callable endpoint creation", () => {
     await expect(readFile(path.join(f.root, ".firebase/functions-config-guard/dev-creation-verification.json"))).rejects.toThrow();
     await expect(readFile(configPath)).rejects.toThrow();
   });
+  it("keeps completion IN_PROGRESS until creation verification and the final local fence finish", async () => {
+    const f = await creationFixture(); const {reviewPath} = await f.review();
+    await runFunctionsConfigGuard(f.root, "dev", {...f.options, reviewPath});
+    const file = path.join(f.root, ".firebase/functions-deployment-completion/dev.json");
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const states = [], readStatus = async () => JSON.parse(await readFile(file, "utf8")).status;
+    let fences = 0;
+    const guard = async (root, environment, options) => {
+      const receipt = await runFunctionsConfigGuard(root, environment, {...f.options, reviewPath, ...options});
+      return {...receipt, assertUnchanged: async () => {
+        fences++;
+        if (fences === 2) {
+          const status = await readStatus(); states.push({point: "final-fence", status});
+          expect(status).toBe("IN_PROGRESS");
+        }
+        await receipt.assertUnchanged();
+      }};
+    };
+    const verifyCreations = vi.fn(async (root, environment, receipt) => {
+      entered.resolve();
+      await release.promise;
+      const status = await readStatus(); states.push({point: "creation-verification", status});
+      expect(status).toBe("IN_PROGRESS");
+      return verifyCreatedEndpointContracts(root, environment, receipt, f.options);
+    });
+    const execute = vi.fn(async (_binary, _args, {context}) => {materializeCreation(f); return completedExecution(context);});
+    const pending = deployGuardedFunctions(f.root, "dev", {guard, cliLoader: () => ({identity: f.cli.identity, executable: "/fake/firebase.js"}),
+      verifyPreflight: vi.fn(async () => {}), verifyMigration: vi.fn(async () => {}), verifyCreations, execute});
+    const settled = pending.then(value => ({value}), error => ({error}));
+    try {
+      await Promise.race([entered.promise, pending.then(() => {throw new Error("Deployment finished before creation verification");})]);
+      expect(await readStatus()).toBe("IN_PROGRESS");
+      expect(fences).toBe(1);
+      release.resolve();
+      await pending;
+      expect(states).toEqual([{point: "creation-verification", status: "IN_PROGRESS"}, {point: "final-fence", status: "IN_PROGRESS"}]);
+      expect(fences).toBe(2); expect(await readStatus()).toBe("PASS");
+      expect(execute).toHaveBeenCalledOnce(); expect(verifyCreations).toHaveBeenCalledOnce();
+    } finally {release.resolve(); await settled;}
+  });
 });
 
 describe("offline actual guard orchestration with injected CLI/provider", () => {

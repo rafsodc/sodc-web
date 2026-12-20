@@ -42,6 +42,7 @@ else if(mode==='split-utf8-error'){emitWitness();const out=Buffer.from(JSON.stri
 else if(mode==='nonzero'){complete();process.exitCode=7;}
 else if(mode==='signal'){emitWitness();process.kill(process.pid,'SIGTERM');}
 else if(mode==='runtime-error')throw new Error('PRIVATE_RUNTIME_MARKER');
+else if(mode==='complete-private-stderr'){fs.writeSync(2,'PRIVATE_VALID_STDERR_MARKER');complete();}
 else if(mode==='stdout-overflow'){fs.writeSync(1,Buffer.alloc(1024*1024+1,32));complete();}
 else if(mode==='witness-overflow'){fs.writeSync(3,Buffer.alloc(512*1024+1,32));complete();}
 else if(mode==='stderr-large'){fs.writeSync(2,Buffer.alloc(3*1024*1024,120));fs.writeSync(2,'PRIVATE_STDERR_🚀_MARKER');complete();}
@@ -51,6 +52,24 @@ fs.writeFileSync(path.join(process.cwd(),'finished.txt'),'finished');
   const run = (mode, overrides = {}) => runFunctionsDeployment(executable, [mode, "--json", "literal argument"], { root, context, contextPath, observerPath, ...overrides });
   try { return await action({ root, run, context, contextPath, observerPath }); }
   finally { await rm(root, { recursive: true, force: true }); }
+}
+
+async function captureParentStreamWrites(action) {
+  const stdout = [], stderr = [];
+  const capture = calls => (chunk, encoding, callback) => {
+    calls.push(Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk));
+    const done = typeof encoding === "function" ? encoding : callback;
+    if (typeof done === "function") done();
+    return true;
+  };
+  const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(capture(stdout));
+  const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(capture(stderr));
+  let result;
+  try { result = await action(); }
+  finally { stdoutSpy.mockRestore(); stderrSpy.mockRestore(); }
+  // Assertions run only after both real streams are restored, so failed tests
+  // remain visible and Vitest's reporting cannot satisfy or hide these checks.
+  return { result, stdout, stderr };
 }
 
 describe("guarded Functions child process transport", () => {
@@ -102,6 +121,20 @@ describe("guarded Functions child process transport", () => {
       expect(result.status).not.toBe(0); expect(JSON.stringify(result)).not.toContain("PRIVATE_");
       expect(log).not.toHaveBeenCalled(); expect(error).not.toHaveBeenCalled();
     } finally { log.mockRestore(); error.mockRestore(); }
+  }));
+  it("does not forward valid CLI stdout or private stderr to parent streams", async () => fixture(async ({ run }) => {
+    const captured = await captureParentStreamWrites(() => run("complete-private-stderr"));
+    expect(captured.result).toMatchObject({ status: 0, completion: { terminalSuccess: true, code: null, witness: { status: "COMPLETE" } } });
+    expect(captured.stdout).toEqual([]); expect(captured.stderr).toEqual([]);
+    expect(JSON.stringify(captured)).not.toContain("PRIVATE_");
+  }));
+  it.each(["terminal-error", "terminal-progress", "runtime-error"])("does not forward %s private child output to parent streams", async mode => fixture(async ({ run }) => {
+    const captured = await captureParentStreamWrites(() => run(mode));
+    expect(captured.result.completion.terminalSuccess).toBe(false);
+    if (mode === "runtime-error") expect(captured.result.status).not.toBe(0);
+    else expect(captured.result.completion.code).toBe("functions-terminal-result-invalid");
+    expect(captured.stdout).toEqual([]); expect(captured.stderr).toEqual([]);
+    expect(JSON.stringify(captured)).not.toContain("PRIVATE_");
   }));
   it.each([["stdout-overflow", "functions-process-stdout-overflow"], ["witness-overflow", "functions-process-witness-overflow"]])("keeps draining %s without killing or retrying", async (mode, code) => fixture(async ({ run, root }) => {
     const result = await run(mode);
