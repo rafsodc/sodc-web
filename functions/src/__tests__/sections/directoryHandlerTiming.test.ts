@@ -131,6 +131,48 @@ describe("directory timing real-handler integration", () => {
       expect(warn).not.toHaveBeenCalled(); expect(error).not.toHaveBeenCalled();
     });
 
+    it("does not dispatch the next Auth batch until the previous batch resolves", async () => {
+      const rows = Array.from({ length: 201 }, (_, n) => person(n));
+      const batches = [rows.slice(0, 100), rows.slice(100, 200), rows.slice(200)];
+      const replies = batches.map(batch => ({ users: batch.map(({ id }) => ({ uid: id, emailVerified: true })) }));
+      const started = batches.map(() => deferred<void>()), releases = replies.map(() => deferred<typeof replies[number]>());
+      setRoster(rows);
+      let batchIndex = 0;
+      getUsers.mockImplementation(() => {
+        const index = batchIndex++;
+        if (!started[index]) throw new Error("Unexpected additional Auth batch");
+        started[index].resolve();
+        return releases[index].promise;
+      });
+      const pending = call(path);
+      // Observe a handler rejection immediately, even if an assertion fails before
+      // the normal await. Cleanup releases every dependency without a timer.
+      const completed = pending.then(value => ({ value, error: null }), caught => ({ value: null, error: caught }));
+      try {
+        for (const [index, reply] of replies.entries()) {
+          await started[index].promise;
+          // The start barrier runs after synchronous batch dispatch. A Promise.all
+          // implementation has already started its other batches at this point.
+          expect(getUsers).toHaveBeenCalledTimes(index + 1);
+          expect(getUsers.mock.calls[index][0]).toEqual(batches[index].map(({ id }) => ({ uid: id })));
+          expect(info).not.toHaveBeenCalled();
+          releases[index].resolve(reply);
+        }
+        const result = await pending;
+        const members = "members" in result ? result.members
+          : result.content?.kind === "MEMBERS" && result.content.status === "ready" ? result.content.members : null;
+        if (members === null) throw new Error("Expected a complete directory response");
+        expect(members).toHaveLength(201);
+        expect(members.map(member => member.id)).toEqual(rows.map(member => member.id));
+        expect(getUsers.mock.calls.map(([ids]) => ids.length)).toEqual([100, 100, 1]);
+        expect(timing(path)).toMatchObject({ surface: "members", outcome: "success", errorCode: null,
+          candidateCount: 201, returnedCount: 201, authBatchAttempts: 3, authBatchSuccesses: 3 });
+      } finally {
+        releases.forEach((release, index) => release.resolve(replies[index]));
+        await completed;
+      }
+    });
+
     it("distinguishes an empty successful directory from unobserved counts", async () => {
       setRoster([]); await call(path);
       expect(timing(path)).toMatchObject({ outcome: "success", candidateCount: 0, returnedCount: 0, authBatchAttempts: 0, authBatchSuccesses: 0, authBatchMaxDurationMs: null });

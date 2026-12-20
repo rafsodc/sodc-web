@@ -16,7 +16,8 @@ emit no directory record. The shared name-picker population helper has no
 recorder, so it emits none. The surface describes the selected roster response,
 not a trusted client declaration or a permission decision.
 
-Exactly one best-effort completion attempt uses the fixed message/schema
+At most one best-effort completion-log emission is attempted, using the fixed
+message/schema
 `directory.handler.timing`. Successful, denied and failed handler outcomes are
 distinguished; a handled MEMBERS content outage is `content-error` even though
 the callable retains its HTTP-success metadata envelope. Failed outcomes have
@@ -43,6 +44,14 @@ transport-error logs. This removes this application's selected legacy logs; it
 does not suppress Firebase/SDK logging at the HTTP boundary. For example, an
 unchanged non-HttpsError can still be logged by the SDK. Unrelated event logging
 is unchanged.
+
+This intentionally removes unexpected-error detail from the selected application
+logs: the completion record keeps an allowlisted code or null, not the original
+exception class, message or context. Invalid diagnostics can suppress that record
+too. SDK logging applies only to errors that reach its logging boundary; errors
+converted inside the callable do not gain a replacement raw-error log. This is
+the privacy trade-off of the current 13-field contract. A future fixed error
+category would need its own payload review.
 
 ## Stage boundaries
 
@@ -138,8 +147,9 @@ Firebase reported five HTTP 429 quota notices, only 81 successful-update lines
 and no final completion banner. Fresh metadata found 85 ACTIVE Functions, with
 82 changed revision/build/source/update fingerprints. `deleteMyAccount`,
 `finalizeSectionFileReplacement` and `finalizeSectionFileUpload` retained their
-old fingerprints. `unsubscribeAnnouncement` had a new revision despite lacking
-a success line. Exit 0 is not evidence of an all-85 successful rollout. No second
+old fingerprints, so Dev is a **mixed release**: those three Functions still run
+the previous deployment's code. `unsubscribeAnnouncement` had a new revision
+despite lacking a success line. Exit 0 is not evidence of an all-85 successful rollout. No second
 deployment or raw retry was attempted.
 
 The two instrumented services are current:
@@ -186,3 +196,31 @@ attribution. Production's larger roster and batch count remain unmeasured at
 this stage. No skipped verification, extra concurrency, longer private cache or
 compression change follows from these observations. The instrumentation is
 validated in Dev; the partial global rollout remains an operational follow-up.
+
+## Review follow-up
+
+Independent review at `67a6afb…` found no defects and independently reproduced
+the 85-endpoint manifest equality and full 2,467-test Functions result. It could
+not access the Mac-local evidence archive, so its Dev assessment checked the
+committed records' consistency rather than independently repeating live reads.
+
+The review identified a pre-existing gap: a parallel Auth-batch mutation passed
+the full suite at both base and head. A follow-up test holds each batch open and
+requires the next batch to wait, for both directory callable paths. This protects
+the existing sequential behaviour; it changes no runtime source or Dev state.
+All 109 focused cases pass, including 49 handler cases, alongside Functions lint
+and production-config type-checking. An isolated in-memory parallel-batch control
+fails both new cases immediately at the call-count assertion, without a timeout
+or an edit to runtime source. An extra editor/all-tests type check caught two
+new test casts, which were replaced by response narrowing; its remaining 88
+diagnostics are identical to the reviewed head's baseline, ignoring line offsets.
+
+Before another Functions release, investigate the partial-rollout/exit-status
+discrepancy and prepare a fresh exact proposal against the actual mixed Dev
+baseline. Any further deployment needs its own authorization and post-deploy
+verification; the prior review/receipt is not a reusable retry permit. Establish
+effective limits from authoritative provider observations for the 79 absent
+maximum fields before a Production proposal; Production also needs its own fresh
+inventory and configuration review. The warning wrapper's literal
+`0 warnings` false positive is a separate tooling follow-up. No Production
+authorization or further cloud action follows from this code review.
