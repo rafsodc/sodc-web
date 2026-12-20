@@ -157,4 +157,127 @@ change or deployment; #650 remains open.
 
 ## Controlled results
 
-Pending. The protocol above is recorded before the first controlled build/pilot.
+**All 120 primary identity samples and ten separate gzip sensitivity samples
+passed on their first attempts: 1,560 phase observations.** The separate smoke
+and twelve-cell pilot passed. A temporary control served correct JSON through
+Playwright fulfillment instead of native HTTP; it failed specifically at
+`expected-native-directory-roster-read-required:directory`. The fixture was
+restored byte-for-byte before the frozen build. No failed final sample was
+dropped, replaced or rerun.
+
+The frozen measurement commit is `7b6d10e8fe4f7b64a20a9e32cc6954edf953607f`.
+Its 283-input fingerprint is `19713ecf99150e6e652010119b32a1c6e9e87d37d2b8a67a736ff59c15817ff7`;
+the unchanged 270 application inputs reproduce the #756 fingerprint
+`b61c669c8ca20f25a34f9697b745297ede8a1f15553141e6b522e874683f0097`.
+Both final reports use the same build, profiles, layouts, Node 24.22.0 and
+installed Playwright Chromium 156.0.8078.4. No builds/tests ran alongside the
+timed cohorts. Host preparation/start/end observations are retained; host load
+is uncontrolled. An attempted pre-cohort uptime read was sandbox-denied before
+writing, so the start record is explicitly labelled shortly after launch.
+
+### Primary identity results
+
+Exact first-entry bundle sizes are **11,240 / 53,767 / 213,224 bytes** for
+50/250/1,000 members; direct Refresh is 10,679 / 53,206 / 212,663 bytes.
+Every first and warm entry uses one SECTION bundle; every Refresh uses one
+direct member read. All 390 native roster responses reconcile between server,
+Resource Timing and CDP, with the declared body hashes/lengths and no cache hit.
+Every client-only page/search/view action makes zero native directory reads.
+
+Medians in milliseconds, ten fresh-context journeys per row. First entry starts
+at the trusted Home-card action and includes first-use section code. Warm entry
+is a same-document return which still reads the complete roster.
+
+| Members | Layout | Profile | First entry | Warm entry | Refresh | First response body-end → confirmed DOM |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 50 | desktop | normal | 77.1 | 45.7 | 47.7 | 33.4 |
+| 250 | desktop | normal | 77.7 | 46.3 | 47.8 | 34.3 |
+| 1,000 | desktop | normal | 77.7 | 46.6 | 47.5 | 33.2 |
+| 50 | mobile emulation | normal | 62.7 | 47.4 | 45.8 | 33.1 |
+| 250 | mobile emulation | normal | 63.1 | 47.6 | 45.9 | 33.2 |
+| 1,000 | mobile emulation | normal | 63.3 | 47.6 | 46.3 | 33.7 |
+| 50 | desktop | constrained | 830.9 | 292.0 | 264.3 | 84.1 |
+| 250 | desktop | constrained | 1,038.0 | 495.0 | 476.2 | 88.0 |
+| 1,000 | desktop | constrained | 1,849.0 | 1,295.6 | 1,276.1 | 91.6 |
+| 50 | mobile emulation | constrained | 837.3 | 285.5 | 257.9 | 83.0 |
+| 250 | mobile emulation | constrained | 1,045.1 | 483.6 | 474.0 | 85.3 |
+| 1,000 | mobile emulation | constrained | 1,854.6 | 1,295.3 | 1,273.0 | 91.9 |
+
+The median first-entry resource body interval grows from about **214–215 ms**
+at 50 members to **1,225–1,227 ms** at 1,000 under shaping. This interval includes
+browser/CDP buffering and shaping; it is not pure server execution or an isolated
+bandwidth formula. Body-end → first-correct DOM is about 20–22 ms normally and
+78–88 ms constrained. Two-frame confirmation adds another observation boundary.
+Normal first-entry readiness is almost flat over these populations. Across the
+seven local page/search/view phases, per-cell medians range from about 18 to
+48 ms. These frame/automation-sensitive observations do not isolate filter/sort
+CPU or prove that future larger directories need no optimization.
+
+### Separate gzip sensitivity
+
+For 1,000 members/constrained/desktop only, gzip-9 changes the first bundle from
+**213,224 to 10,321 encoded body bytes** (95.2% smaller for this repetitive
+invented corpus). The direct response becomes 9,957 bytes. Median first-entry
+readiness is 835.8 ms, warm entry 282.8 ms and Refresh 261.2 ms; the first body
+interval is 214.0 ms and body-end → confirmed DOM is 92.4 ms.
+
+Compare those with the separately collected identity cell above, not as paired
+samples or a deployed speedup. This supports investigating compression for
+larger responses. It does not establish where to configure it, the cloud cost,
+real-corpus ratio, HTTP/3 behavior or the amount of the live multi-second wait it
+would remove. No compression setting or endpoint changed.
+
+### Validation and next bounded work
+
+Local checks: **204 Node controls, 27 real-handler dependency probes, 31 existing
+production-browser recovery cases, root lint and TypeScript pass**. The optimized
+measurement build passes with the pre-existing Firebase mixed-import notice.
+The two initial bootstrap-control assertion mistakes were corrected before the
+final 204-control pass; no final cohort or readiness condition was weakened.
+The full frontend/Functions/SQL coverage suites were not rerun locally for this
+measurement-only change; PR CI is separate evidence.
+
+An independently written internal postprocessor recomputes **40,560 metric and
+diagnostic values**, all availability rules, medians/ranges/nearest-rank p95 and
+native counts/body proofs. Root-side arithmetic separately matches all 3,744
+recorded summary medians in populated cells, including unknown values. The audit
+also verifies both runtime/profile/device/input definitions and source/assets
+before/after processing. Its exactly-three-native-reads rule is an explicit
+acceptance gate; extra reads would be retained and reported rather than silently
+rerun. This is internal supporting review, not external review.
+
+Machine-readable results with raw-report hashes and compact medians/ranges:
+[650-member-directory-results.json](650-member-directory-results.json).
+Detailed raw synthetic reports, pilot/control, original protocol and analysis
+script are retained in the sealed local evidence archive referenced by the PR.
+The protocol's original SHA-256 is
+`8b315812c2ce133d0992d748ba366a3c7b66684308b562cf8f54c4e91d1e4782`.
+
+**Next: investigate the observed live callable/preflight wait before choosing a
+backend fix.** Separate connection/preflight, warm/cold callable execution,
+storage and sequential Auth verification timings using a scoped tracing plan.
+The offline probes identify dependencies, not their cost. Any new instrumentation
+or backend deployment needs a separately reviewed change. In parallel, a bounded
+compression design can establish support for larger callable responses while
+preserving existing CORS/error/stream behavior. The present observations do not
+justify server pagination, broad memoization, skipped verification or a longer
+private-cache lifetime. #650 remains open.
+
+### Reproduction
+
+Use real, independent locked root and Functions installs on Node 24; no live
+configuration or credentials are required. The directory builder rejects changes
+to application/backend/query/dependency inputs relative to the shipped base.
+Run pilots into separate new paths before the final reports, without concurrent
+builds/tests during measurement:
+
+```sh
+node scripts/performance/member-directory-build.mjs --output .firebase/directory-assets
+node scripts/performance/member-directory-browser.mjs --assets .firebase/directory-assets --output .firebase/directory-pilot.json --pilot true
+node scripts/performance/member-directory-browser.mjs --assets .firebase/directory-assets --output .firebase/directory-identity.json
+node scripts/performance/member-directory-browser.mjs --assets .firebase/directory-assets --output .firebase/directory-gzip.json --compression gzip --scenario large --profile slow --viewport desktop --repetitions 10
+```
+
+Reports and asset directories must be new; do not overwrite retained evidence.
+The CI Node controls include the fixture/model/bootstrap checks, and CI runs the
+separate installed-SDK dependency-probe configuration after Functions install.
