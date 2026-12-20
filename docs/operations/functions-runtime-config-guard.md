@@ -147,6 +147,50 @@ npm run deploy:functions -- --env prod
 Both require the full preflight and existing authorization-migration receipt. They
 do not rerun/grant migrations. Do not substitute raw `firebase deploy --only functions`.
 
+### Functions completion evidence
+
+The guarded runner requires more than exit status 0. It runs the same pinned
+CLI with `--json` and a tracked CommonJS preload. The preload observes
+`Fabricator.applyPlan` without editing vendor files or changing its arguments,
+Promise, fulfilled result or thrown error. Before Function upserts, it rejects
+deletions/recreations and plans outside the guard's exact project, region, default
+codebase and existing/reviewed-creation inventory. This is after CLI preparation;
+it is not a promise that no preparation API action has occurred.
+
+The completion witness contains only scoped Function identifiers, operation kinds,
+fixed outcome/reason values and local attempt/binding digests. Create/update
+results must cover their planned endpoints exactly once; explicit unchanged
+skips are valid without a new revision or mutation result. Missing, duplicate,
+unexpected or failed results cannot establish completion. This also detects
+pinned-CLI changesets whose rejection is dropped from the vendor summary.
+
+Success requires one valid witness on a separate pipe, one terminal Functions-only
+JSON success object and a clean process exit. Raw CLI stdout/stderr is not echoed
+or retained by the runner. Output limits, malformed/missing evidence, signals,
+nonzero exits and even a premature exit 0 fail closed without an automatic retry,
+rollback or source-token/concurrency/retry change. The CLI's own existing debug-log
+behaviour is separate; keep debug logs private and out of evidence archives.
+
+Each attempt replaces the local latest-completion record with `IN_PROGRESS`
+before dispatch. `PASS` is written only after all completion checks, any existing
+creation postcheck and a second frozen-input fence pass. A partial/unconfirmed
+attempt remains non-PASS. Records are in
+`.firebase/functions-deployment-completion/<env>.json`, separate from guard and
+preflight receipts; they are evidence, not authorization to retry a release.
+
+Full-stack Hosting publication, including `--from hosting`, requires a matching
+PASS for the exact saved guard, source, build, CLI and SDK identity. It rechecks
+local inputs and the completion record after waits. A changed guard or a later
+failed attempt invalidates prior completion. Direct frontend-only Hosting releases
+keep their existing separate path and do not require a new Functions deployment.
+
+Completion means the pinned CLI reported all intended operations complete. It
+does not establish fresh provider-state preservation, archive/executable equality,
+effective defaults or functional correctness. Post-deployment metadata/audit and
+runtime acceptance remain required. Coordinate concurrent releases as before;
+local records are not a provider transaction or a cross-checkout deployment lock.
+The earlier mixed Dev release is not retroactively accepted by this mechanism.
+
 ### Bounded legacy migration exception
 
 The one-time current-authorization migration's

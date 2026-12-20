@@ -11,6 +11,14 @@ import { collectAssessment, guardPath, loadPinnedCli, metadataProvider, runFunct
 import { applyFromStage, createDeploymentPlan, runDeploymentPlan } from "./deploy-environment-lib.mjs";
 import { deployGuardedFunctions } from "./functions-deploy.mjs";
 
+function completedExecution(context) {
+  return {status: 0, completion: {terminalSuccess: true, code: null, witness: {
+    schemaVersion: "sodc-functions-deploy-witness/v1", attemptId: context.attemptId, bindingSha256: context.bindingSha256,
+    guardSha256: context.guardSha256, projectId: context.projectId, region: context.region, status: "COMPLETE", reason: null,
+    endpoints: context.endpoints.map(({id, kind}) => ({id, operation: kind === "create" ? "create" : "update", outcome: "success"})),
+  }}};
+}
+
 const projectId = "sodc-web";
 const region = "europe-west2";
 const directories = [];
@@ -443,13 +451,13 @@ describe("reviewed callable endpoint creation", () => {
     const f = await creationFixture(); const {reviewPath} = await f.review();
     await runFunctionsConfigGuard(f.root, "dev", {...f.options, reviewPath});
     const beforeReceipt = await readFile(guardPath(f.root, "dev"), "utf8");
-    const execute = vi.fn(async (_binary, args) => {
+    const execute = vi.fn(async (_binary, args, {context}) => {
       const config = JSON.parse(await readFile(args[args.indexOf("--config") + 1], "utf8"));
       const {readdir} = await import("node:fs/promises");
       expect(await readdir(config.functions[0].configDir)).toEqual([]);
       expect(args.slice(0, 5)).toEqual(["deploy", "--only", "functions", "--project", "dev"]);
       materializeCreation(f);
-      return {status: 0};
+      return completedExecution(context);
     });
     const verifyCreations = vi.fn((root, environment, receipt) => verifyCreatedEndpointContracts(root, environment, receipt, f.options));
     await deployGuardedFunctions(f.root, "dev", {
@@ -471,10 +479,10 @@ describe("reviewed callable endpoint creation", () => {
     const proofPath = path.join(f.root, ".firebase/functions-config-guard/dev-creation-verification.json");
     await writeFile(proofPath, JSON.stringify({status: "PASS", stale: true}));
     let configPath;
-    const execute = vi.fn(async (_binary, args) => {
+    const execute = vi.fn(async (_binary, args, {context}) => {
       configPath = args[args.indexOf("--config") + 1];
       await expect(readFile(proofPath)).rejects.toThrow();
-      return {status: 0};
+      return completedExecution(context);
     });
     const verifyCreations = vi.fn(async () => {
       if (failure === "exception") throw new Error("Creation did not match the reviewed provider contract");
@@ -489,6 +497,46 @@ describe("reviewed callable endpoint creation", () => {
     expect(verifyCreations).toHaveBeenCalledOnce();
     await expect(readFile(path.join(f.root, ".firebase/functions-config-guard/dev-creation-verification.json"))).rejects.toThrow();
     await expect(readFile(configPath)).rejects.toThrow();
+  });
+  it("keeps completion IN_PROGRESS until creation verification and the final local fence finish", async () => {
+    const f = await creationFixture(); const {reviewPath} = await f.review();
+    await runFunctionsConfigGuard(f.root, "dev", {...f.options, reviewPath});
+    const file = path.join(f.root, ".firebase/functions-deployment-completion/dev.json");
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const states = [], readStatus = async () => JSON.parse(await readFile(file, "utf8")).status;
+    let fences = 0;
+    const guard = async (root, environment, options) => {
+      const receipt = await runFunctionsConfigGuard(root, environment, {...f.options, reviewPath, ...options});
+      return {...receipt, assertUnchanged: async () => {
+        fences++;
+        if (fences === 2) {
+          const status = await readStatus(); states.push({point: "final-fence", status});
+          expect(status).toBe("IN_PROGRESS");
+        }
+        await receipt.assertUnchanged();
+      }};
+    };
+    const verifyCreations = vi.fn(async (root, environment, receipt) => {
+      entered.resolve();
+      await release.promise;
+      const status = await readStatus(); states.push({point: "creation-verification", status});
+      expect(status).toBe("IN_PROGRESS");
+      return verifyCreatedEndpointContracts(root, environment, receipt, f.options);
+    });
+    const execute = vi.fn(async (_binary, _args, {context}) => {materializeCreation(f); return completedExecution(context);});
+    const pending = deployGuardedFunctions(f.root, "dev", {guard, cliLoader: () => ({identity: f.cli.identity, executable: "/fake/firebase.js"}),
+      verifyPreflight: vi.fn(async () => {}), verifyMigration: vi.fn(async () => {}), verifyCreations, execute});
+    const settled = pending.then(value => ({value}), error => ({error}));
+    try {
+      await Promise.race([entered.promise, pending.then(() => {throw new Error("Deployment finished before creation verification");})]);
+      expect(await readStatus()).toBe("IN_PROGRESS");
+      expect(fences).toBe(1);
+      release.resolve();
+      await pending;
+      expect(states).toEqual([{point: "creation-verification", status: "IN_PROGRESS"}, {point: "final-fence", status: "IN_PROGRESS"}]);
+      expect(fences).toBe(2); expect(await readStatus()).toBe("PASS");
+      expect(execute).toHaveBeenCalledOnce(); expect(verifyCreations).toHaveBeenCalledOnce();
+    } finally {release.resolve(); await settled;}
   });
 });
 
@@ -805,15 +853,20 @@ describe("guarded direct Functions mutation boundary", () => {
     const dependencies = { guard: (root, environment, args) => runFunctionsConfigGuard(root, environment, { ...options, ...args }),
       cliLoader: () => ({ identity: f.cli.identity, executable: "/fake/firebase.js" }),
       verifyPreflight: vi.fn(async () => {}), verifyMigration: vi.fn(async () => {}),
-      verifyCreations: vi.fn(async () => {throw new Error("Unexpected creation verification for an existing-only release");}), execute: vi.fn(async () => ({ status: 0 })) };
+      verifyCreations: vi.fn(async () => {throw new Error("Unexpected creation verification for an existing-only release");}), execute: vi.fn(async (_binary, _args, {context}) => completedExecution(context)) };
     return { ...f, dependencies };
   }
   it("uses the reviewed project alias, copies its RC, freezes exact dotenv inputs and awaits one Functions-only command", async () => {
     const f = await readyRunner(); let externalDirectory;
-    f.dependencies.execute.mockImplementation(async (binary, args) => {
+    const completionFile = path.join(f.root, ".firebase/functions-deployment-completion/dev.json");
+    await mkdir(path.dirname(completionFile), {recursive: true});
+    await writeFile(completionFile, JSON.stringify({status: "PASS", oldAttempt: true}));
+    f.dependencies.execute.mockImplementation(async (binary, args, {context}) => {
       expect(binary).toBe("/fake/firebase.js");
       expect(args.slice(0, 5)).toEqual(["deploy", "--only", "functions", "--project", "dev"]);
       expect(args).toContain("--non-interactive"); expect(args).not.toContain("hosting");
+      expect(args).toContain("--json");
+      expect(JSON.parse(await readFile(completionFile, "utf8"))).toMatchObject({status: "IN_PROGRESS", context: {attemptId: context.attemptId}});
       const configPath = args[args.indexOf("--config") + 1]; externalDirectory = path.dirname(configPath);
       const rc = JSON.parse(await readFile(path.join(externalDirectory, ".firebaserc"), "utf8"));
       expect(rc.projects.dev).toBe(projectId);
@@ -821,20 +874,21 @@ describe("guarded direct Functions mutation boundary", () => {
       expect(config.functions[0].source).toBe(path.join(f.root, "functions"));
       expect(config.functions[0]).not.toHaveProperty("predeploy");
       expect(await readFile(path.join(config.functions[0].configDir, `.env.${projectId}`), "utf8")).toBe(await readFile(f.projectFile, "utf8"));
-      return { status: 0 };
+      return completedExecution(context);
     });
     await deployGuardedFunctions(f.root, "dev", f.dependencies);
     expect(f.dependencies.execute).toHaveBeenCalledTimes(1); expect(f.dependencies.verifyPreflight).toHaveBeenCalledTimes(1);
     expect(f.dependencies.verifyCreations).not.toHaveBeenCalled();
+    expect(JSON.parse(await readFile(completionFile, "utf8")).status).toBe("PASS");
     await expect(readFile(path.join(externalDirectory, "firebase.json"))).rejects.toThrow();
   });
   it("preserves via an actually empty configDir without deleting the tracked or ignored inputs", async () => {
     const f = await readyRunner("preserve-existing"); const before = await readFile(f.projectFile);
-    f.dependencies.execute.mockImplementation(async (_binary, args) => {
+    f.dependencies.execute.mockImplementation(async (_binary, args, {context}) => {
       const config = JSON.parse(await readFile(args[args.indexOf("--config") + 1], "utf8"));
       const { readdir } = await import("node:fs/promises");
       expect(await readdir(config.functions[0].configDir)).toEqual([]);
-      return { status: 0 };
+      return completedExecution(context);
     });
     await deployGuardedFunctions(f.root, "dev", f.dependencies);
     expect(await readFile(f.projectFile)).toEqual(before);
@@ -881,5 +935,34 @@ describe("guarded direct Functions mutation boundary", () => {
     await expect(deployGuardedFunctions(f.root, "dev", f.dependencies)).rejects.toThrow("functions-command-failed");
     expect(f.dependencies.execute).toHaveBeenCalledTimes(1);
     await expect(readFile(configPath)).rejects.toThrow();
+  });
+  it("rejects a premature zero exit, retains a non-PASS attempt and never retries", async () => {
+    const f = await readyRunner(), file = path.join(f.root, ".firebase/functions-deployment-completion/dev.json");
+    await mkdir(path.dirname(file), {recursive: true}); await writeFile(file, JSON.stringify({status: "PASS", oldAttempt: true}));
+    f.dependencies.execute.mockResolvedValue({status: 0});
+    await expect(deployGuardedFunctions(f.root, "dev", f.dependencies)).rejects.toThrow("functions-completion-unconfirmed");
+    expect(f.dependencies.execute).toHaveBeenCalledOnce();
+    expect(JSON.parse(await readFile(file, "utf8")).status).toBe("UNCONFIRMED");
+  });
+  it("records partial endpoint outcomes without retaining the CLI error or manufacturing a PASS", async () => {
+    const f = await readyRunner();
+    f.dependencies.execute.mockImplementation(async (_binary, _args, {context}) => {
+      const result = completedExecution(context); result.completion.witness.status = "PARTIAL";
+      result.completion.witness.reason = "endpoint-errors"; result.completion.witness.endpoints[0].outcome = "failed";
+      result.stderr = "PRIVATE_CLI_ERROR_DO_NOT_RETAIN"; return result;
+    });
+    await expect(deployGuardedFunctions(f.root, "dev", f.dependencies)).rejects.toThrow("functions-deployment-partial");
+    const bytes = await readFile(path.join(f.root, ".firebase/functions-deployment-completion/dev.json"), "utf8"), proof = JSON.parse(bytes);
+    expect(proof).toMatchObject({status: "PARTIAL", witness: {status: "PARTIAL", endpoints: [{id: "example", operation: "update", outcome: "failed"}]}});
+    expect(bytes).not.toContain("PRIVATE_CLI_ERROR_DO_NOT_RETAIN"); expect(f.dependencies.execute).toHaveBeenCalledOnce();
+  });
+  it("rechecks the frozen build after CLI completion before recording PASS", async () => {
+    const f = await readyRunner();
+    f.dependencies.execute.mockImplementation(async (_binary, _args, {context}) => {
+      await writeFile(path.join(f.root, "functions/lib/index.js"), "changed-after-dispatch"); return completedExecution(context);
+    });
+    await expect(deployGuardedFunctions(f.root, "dev", f.dependencies)).rejects.toThrow("build-changed-during-guard");
+    expect(JSON.parse(await readFile(path.join(f.root, ".firebase/functions-deployment-completion/dev.json"), "utf8")).status).toBe("UNCONFIRMED");
+    expect(f.dependencies.execute).toHaveBeenCalledOnce();
   });
 });
