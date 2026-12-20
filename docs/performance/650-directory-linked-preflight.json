@@ -1,0 +1,69 @@
+{
+  "schema": "sodc-directory-linked-preflight/v1",
+  "classification": "Sanitized CUA/CDP transcription; not a raw HAR or independent trace. No bodies, real member IDs, request IDs, contact details or credential values retained.",
+  "capturedAt": "2026-12-20T11:42:43.806Z",
+  "columns": ["ordinal","phase","operation","method","requestAt","wallTime","headersAt","finishAt","status","protocol","connectionReused","fromCache","linkedOrdinal","decodedDataBytes","encodedDataEventBytes","finishedEncodedBytes","contentLength","authorizationPresent","appCheckPresent","requestTime","sendStart","sendEnd","receiveHeadersStart","receiveHeadersEnd","dnsStart","dnsEnd","connectStart","connectEnd","sslStart","sslEnd"],
+  "commonRequestHeaders": {
+    "POST": ["authorization","content-type","referer","sec-ch-ua","sec-ch-ua-mobile","sec-ch-ua-platform","user-agent","x-firebase-appcheck"],
+    "OPTIONS": ["accept","access-control-request-headers","access-control-request-method","origin","sec-fetch-mode","user-agent"],
+    "preflightRequestedMethod": "POST",
+    "preflightRequestedHeaders": ["authorization","content-type","x-firebase-appcheck"],
+    "credentialHeaderValuesRetained": false
+  },
+  "commonResponseHeaders": {
+    "all": {"content-encoding":null,"timing-allow-origin":null,"access-control-max-age":null},
+    "POST": {"content-type":"application/json; charset=utf-8","vary":"Origin","access-control-allow-methods":null,"access-control-allow-headers":null},
+    "OPTIONS": {"content-type":"text/html","vary":"Origin, Access-Control-Request-Headers","access-control-allow-methods":"POST","access-control-allow-headers":"authorization,content-type,x-firebase-appcheck"},
+    "productionOrigin": "https://www.sodc.net",
+    "devOrigin": "https://sodc-web.web.app",
+    "originReflectedPerEnvironment": true,
+    "methodAndEnvironmentTemplatesVerifiedConstantBeforeTranscription": true
+  },
+  "records": [
+    {
+      "environment":"production",
+      "startedAt":"2026-12-20T11:39:55.481Z",
+      "truncated":false,
+      "rows":[
+        [1,"entry1","getSectionForUser","POST",363071.725862,1797766795.586073,363076.662172,363076.779193,200,"h3",true,false,null,67906,67921,67937,67906,true,true,363074.129988,0.592,1.138,2527.782,2528.223,-1,-1,-1,-1,-1,-1],
+        [2,"entry1","getSectionForUser","OPTIONS",363071.728612,1797766795.58877,363074.12869,363074.128429,204,"h3",false,false,1,0,0,0,null,false,false,363071.727504,3.939,4.023,2398.743,2398.888,2.472,2.509,2.961,89.777,2.961,89.777],
+        [3,"entry2","getSectionForUser","POST",363152.100738,1797766875.960744,363154.391493,363154.459424,200,"h3",true,false,null,67906,67914,67932,67906,true,true,363152.217973,0.204,0.335,2169.26,2169.463,-1,-1,-1,-1,-1,-1],
+        [4,"entry2","getSectionForUser","OPTIONS",363152.102545,1797766875.962517,363152.217513,363152.217407,204,"h3",false,false,3,0,0,0,null,false,false,363152.10221,2.329,2.386,114.645,114.691,1.655,1.675,1.901,76.77,1.901,76.77],
+        [5,"entry3","getSectionForUser","POST",363156.582398,1797766880.44239,363158.677086,363158.702781,200,"h3",true,false,null,67906,67914,67932,67906,true,true,363156.583403,0.599,0.72,2089.233,2089.447,-1,-1,-1,-1,-1,-1],
+        [6,"refresh1","getSectionMembersMerged","POST",363176.137632,1797766899.997603,363180.14221,363180.160034,200,"h3",true,false,null,67250,67263,67279,67250,true,true,363177.828962,0.38,0.581,2308.027,2308.234,-1,-1,-1,-1,-1,-1],
+        [7,"refresh1","getSectionMembersMerged","OPTIONS",363176.13903,1797766899.99895,363177.828007,363177.827669,204,"h3",true,false,6,0,0,0,null,false,false,363176.139052,0.281,0.413,1685.79,1686.13,-1,-1,-1,-1,-1,-1],
+        [8,"refresh2","getSectionMembersMerged","POST",363180.485191,1797766904.345201,363182.77866,363182.776057,200,"h3",true,false,null,67250,67261,67279,67250,true,true,363180.488084,0.58,1.691,2284.605,2284.806,-1,-1,-1,-1,-1,-1]
+      ]
+    },
+    {
+      "environment":"dev",
+      "startedAt":"2026-12-20T11:39:55.496Z",
+      "truncated":false,
+      "rows":[
+        [1,"entry1","getSectionForUser","OPTIONS",363183.18964,1797766907.049543,363185.846151,363185.845912,204,"h3",false,false,2,0,0,0,null,false,false,363183.18985,65.61,65.7,2653.67,2653.856,0.169,65.156,65.265,150.757,65.265,150.757],
+        [2,"entry1","getSectionForUser","POST",363183.189021,1797766907.04895,363186.542284,363186.539521,200,"h3",true,false,null,1798,1798,1814,1798,true,true,363185.847514,0.585,1.237,690.544,690.719,-1,-1,-1,-1,-1,-1],
+        [3,"entry2","getSectionForUser","POST",363206.809272,1797766930.669169,363207.314304,363207.311944,200,"h3",true,false,null,1798,1798,1814,1798,true,true,363206.877136,0.248,0.39,433.333,433.501,-1,-1,-1,-1,-1,-1],
+        [4,"entry2","getSectionForUser","OPTIONS",363206.810105,1797766930.669952,363206.876628,363206.876378,204,"h3",true,false,3,0,0,0,null,false,false,363206.810143,0.231,0.343,65.54,65.621,-1,-1,-1,-1,-1,-1],
+        [5,"entry3","getSectionForUser","POST",363213.894611,1797766937.754474,363214.345143,363214.343461,200,"h3",true,false,null,1798,1798,1814,1798,true,true,363213.95138,0.295,0.472,389.807,390.365,-1,-1,-1,-1,-1,-1],
+        [6,"entry3","getSectionForUser","OPTIONS",363213.896197,1797766937.756029,363213.950736,363213.950621,204,"h3",true,false,5,0,0,0,null,false,false,363213.895951,0.845,0.949,53.983,54.054,-1,-1,-1,-1,-1,-1],
+        [7,"refresh1","getSectionMembersMerged","POST",363217.548321,1797766941.408182,363219.947718,363219.945714,200,"h3",true,false,null,1111,1111,1127,1111,true,true,363219.304709,0.692,1.052,638.634,638.825,-1,-1,-1,-1,-1,-1],
+        [8,"refresh1","getSectionMembersMerged","OPTIONS",363217.549577,1797766941.409401,363219.303316,363219.302983,204,"h3",true,false,7,0,0,0,null,false,false,363217.549685,0.267,0.471,1750.782,1750.973,-1,-1,-1,-1,-1,-1],
+        [9,"refresh2","getSectionMembersMerged","POST",363220.284858,1797766944.144767,363220.683489,363220.682151,200,"h3",true,false,null,1111,1111,1127,1111,true,true,363220.287998,0.876,1.337,392.654,392.852,-1,-1,-1,-1,-1,-1]
+      ]
+    }
+  ],
+  "uiCounts":{"production":308,"dev":6},
+  "scope":{"naturalReadsPerEnvironment":5,"cacheAndThrottleUnchanged":true,"noBodyRead":true,"noContactDialog":true,"temporaryObserver":false,"physicalPhone":false},
+  "limits":[
+    "Five natural reads/environment, not a controlled live cohort, latency SLA, all-member census, causal environment comparison or isolated server measurement.",
+    "First observed means the first audited request, not a proven cold Function. Inter-request gaps and preflight presence differ; no cache was cleared or token deliberately changed.",
+    "POST requestAt is the logical request start. response.timing.requestTime is the later network timing base; linked OPTIONS may occupy the intervening interval. Initiator request IDs were resolved to local ordinals then discarded.",
+    "CDP timestamps are monotonic seconds; wallTime is epoch seconds. response.timing offsets are milliseconds from requestTime; minus one is unavailable. No page-relative DOM timing is claimed.",
+    "Some responseReceived timestamps are after loadingFinished. Negative raw header-event-to-finish deltas must remain null/unavailable; do not clamp or describe them as download times.",
+    "HTTP/3 timing fields may overlap (including send/connect). Do not sum them as a serial DNS/TLS/request decomposition.",
+    "No OPTIONS in a complete capture means none observed; preflight cache reuse is a consistent explanation, not independently inspected cache state.",
+    "A Home card selector initially expected spaces/capitalization that differ from DOM text; that attempt stayed on Home and made no directory request. Actual entry2 occurs later; retained request times expose the gap.",
+    "No browser request or response bodies, contact dialogs or Auth credential values were inspected for this tracing slice. Normal UI/session/rate-limit bookkeeping remains."
+  ],
+  "cleanup":{"networkInspectionDisabled":true,"bothSessionsSignedInOnHome":true,"noObserverInstalled":true,"noThrottleCacheOrViewportOverrideApplied":true}
+}
