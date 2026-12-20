@@ -97,6 +97,15 @@ describe("warning wrapper child-process contract", () => {
   });
 
   it.each([
+    "SUMMARY: 1 passed, 0 failed, 0 warnings, 0 skipped.",
+    "Summary: 1 passed, 0 failed, 0 WARNINGS, 0 skipped.",
+  ])("rejects case-variant audit text: %s", async line => {
+    const result = await node(`process.stdout.write(${JSON.stringify(line + "\n")});`);
+    expect(result.code).toBe(1); expect(result.stdout).toBe(line + "\n");
+    expect(result.stderr).toContain("::error::Command emitted warning output:"); expect(result.stderr).toContain(line);
+  });
+
+  it.each([
     "warning: actual diagnostic", "WARN actual diagnostic", "DeprecationWarning: fixture", "ExperimentalWarning: fixture", "::warning::actual diagnostic",
     "There were 0 warnings but this is not the audit summary", "Summary: 1 passed, 0 failed, 1 warnings, 0 skipped.",
     "Summary: 1 passed, 1 failed, 0 warnings, 0 skipped.", "prefix " + summary, summary + " Warning: additional diagnostic",
