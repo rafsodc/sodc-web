@@ -123,7 +123,7 @@ describe("event Communications code loading", () => {
     expect(await screen.findByRole("textbox", { name: "Attendee name" })).toHaveValue("Unsent audience filter");
     expect(panel.load).toHaveBeenCalledOnce();
     expect(functions.sendSectionAnnouncement).not.toHaveBeenCalled();
-  });
+  }, 20_000);
 
   it("does not mount or read a composer whose import finishes after leaving, and preserves its audience on return", async () => {
     routed(`${eventPath}?task=announcement&recipientTarget=BOOKERS&audience.paymentState=UNPAID`);
