@@ -131,42 +131,97 @@ describe("directory timing real-handler integration", () => {
       expect(warn).not.toHaveBeenCalled(); expect(error).not.toHaveBeenCalled();
     });
 
-    it("does not dispatch the next Auth batch until the previous batch resolves", async () => {
+    it("keeps two Auth batches in flight, replenishes a freed slot and preserves roster order", async () => {
       const rows = Array.from({ length: 201 }, (_, n) => person(n));
       const batches = [rows.slice(0, 100), rows.slice(100, 200), rows.slice(200)];
-      const replies = batches.map(batch => ({ users: batch.map(({ id }) => ({ uid: id, emailVerified: true })) }));
+      const replies = batches.map(batch => ({ users: [...batch].reverse().map(({ id }) => ({ uid: id, emailVerified: true })) }));
       const started = batches.map(() => deferred<void>()), releases = replies.map(() => deferred<typeof replies[number]>());
       setRoster(rows);
-      let batchIndex = 0;
-      getUsers.mockImplementation(() => {
+      let batchIndex = 0, inFlight = 0, maximumInFlight = 0, settled = false;
+      getUsers.mockImplementation(async () => {
         const index = batchIndex++;
         if (!started[index]) throw new Error("Unexpected additional Auth batch");
+        inFlight++; maximumInFlight = Math.max(maximumInFlight, inFlight);
         started[index].resolve();
-        return releases[index].promise;
+        try { return await releases[index].promise; } finally { inFlight--; }
       });
       const pending = call(path);
       // Observe a handler rejection immediately, even if an assertion fails before
       // the normal await. Cleanup releases every dependency without a timer.
-      const completed = pending.then(value => ({ value, error: null }), caught => ({ value: null, error: caught }));
+      const completed = pending.then(value => { settled = true; return { value, error: null }; }, caught => { settled = true; return { value: null, error: caught }; });
       try {
-        for (const [index, reply] of replies.entries()) {
-          await started[index].promise;
-          // The start barrier runs after synchronous batch dispatch. A Promise.all
-          // implementation has already started its other batches at this point.
-          expect(getUsers).toHaveBeenCalledTimes(index + 1);
-          expect(getUsers.mock.calls[index][0]).toEqual(batches[index].map(({ id }) => ({ uid: id })));
-          expect(info).not.toHaveBeenCalled();
-          releases[index].resolve(reply);
-        }
+        await started[0].promise; await flush();
+        // A sequential worker has only one call; unbounded Promise.all has three.
+        expect(getUsers).toHaveBeenCalledTimes(2);
+        expect(inFlight).toBe(2);
+        expect(info).not.toHaveBeenCalled();
+        releases[1].resolve(replies[1]); await flush();
+        expect(getUsers).toHaveBeenCalledTimes(3);
+        expect(getUsers.mock.calls[2][0]).toEqual(batches[2].map(({ id }) => ({ uid: id })));
+        expect(inFlight).toBe(2);
+        releases[2].resolve(replies[2]); await flush();
+        expect(inFlight).toBe(1);
+        expect(settled).toBe(false);
+        expect(info).not.toHaveBeenCalled();
+        releases[0].resolve(replies[0]);
         const result = await pending;
         const members = "members" in result ? result.members
           : result.content?.kind === "MEMBERS" && result.content.status === "ready" ? result.content.members : null;
         if (members === null) throw new Error("Expected a complete directory response");
         expect(members).toHaveLength(201);
         expect(members.map(member => member.id)).toEqual(rows.map(member => member.id));
+        expect(getUsers.mock.calls.flatMap(([ids]) => ids.map(({ uid }: { uid: string }) => uid))).toEqual(rows.map(member => member.id));
         expect(getUsers.mock.calls.map(([ids]) => ids.length)).toEqual([100, 100, 1]);
+        expect(maximumInFlight).toBe(2); expect(inFlight).toBe(0);
         expect(timing(path)).toMatchObject({ surface: "members", outcome: "success", errorCode: null,
           candidateCount: 201, returnedCount: 201, authBatchAttempts: 3, authBatchSuccesses: 3 });
+      } finally {
+        releases.forEach((release, index) => release.resolve(replies[index]));
+        await completed;
+      }
+    });
+
+    it.each(["first", "later", "simultaneous"] as const)("stops queued Auth work and drains started batches after a %s failure", async failure => {
+      const rows = Array.from({ length: 501 }, (_, n) => person(n));
+      const batches = Array.from({ length: 6 }, (_, index) => rows.slice(index * 100, (index + 1) * 100));
+      const replies = batches.map(batch => ({ users: batch.map(({ id }) => ({ uid: id, emailVerified: true })) }));
+      const releases = replies.map(() => deferred<typeof replies[number]>());
+      const original = new HttpsError("unavailable", sensitiveError), secondary = new HttpsError("permission-denied", "Secondary private failure");
+      let inFlight = 0, maximumInFlight = 0, settled = false;
+      setRoster(rows);
+      getUsers.mockImplementation(async () => {
+        const index = getUsers.mock.calls.length - 1;
+        inFlight++; maximumInFlight = Math.max(maximumInFlight, inFlight);
+        try { return await releases[index].promise; } finally { inFlight--; }
+      });
+      const pending = call(path);
+      const completed = pending.then(value => { settled = true; return { value, error: null }; }, caught => { settled = true; return { value: null, error: caught }; });
+      try {
+        await flush(); expect(getUsers).toHaveBeenCalledTimes(2); expect(inFlight).toBe(2);
+        if (failure === "later") {
+          releases[0].resolve(replies[0]); await flush();
+          expect(getUsers).toHaveBeenCalledTimes(3); expect(inFlight).toBe(2);
+          releases[1].reject(original);
+        } else if (failure === "simultaneous") {
+          releases[1].reject(original); releases[0].reject(secondary);
+        } else releases[0].reject(original);
+        await flush();
+        const expectedAttempts = failure === "later" ? 3 : 2;
+        expect(getUsers).toHaveBeenCalledTimes(expectedAttempts);
+        if (failure !== "simultaneous") {
+          expect(settled).toBe(false); expect(info).not.toHaveBeenCalled();
+          releases[failure === "later" ? 2 : 1].reject(secondary);
+        }
+        const outcome = await completed;
+        if (path === "bundle") {
+          expect(outcome.value).toMatchObject({ hasAccess: true, content: { kind: "MEMBERS", status: "error" } });
+          expect(outcome.value).not.toHaveProperty("content.members");
+        } else expect(outcome.error).toBe(original);
+        expect(getUsers).toHaveBeenCalledTimes(expectedAttempts);
+        expect(inFlight).toBe(0); expect(maximumInFlight).toBe(2);
+        expect(timing(path)).toMatchObject({ surface: "members", outcome: path === "bundle" ? "content-error" : "error",
+          errorCode: "unavailable", candidateCount: 501, returnedCount: null, authBatchAttempts: expectedAttempts,
+          authBatchSuccesses: failure === "later" ? 1 : 0 });
       } finally {
         releases.forEach((release, index) => release.resolve(replies[index]));
         await completed;

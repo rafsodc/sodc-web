@@ -4,7 +4,8 @@ These offline probes exercise the current callable handlers from
 `functions/src/sections.ts` through the installed Firebase Functions SDK's real
 `.run` entry points. They measure **dependency counts, ordering and returned
 data rules**, with no artificial RPC delays and no cloud-latency result.
-Production application and backend source files are unchanged.
+The [bounded verification change](650-directory-auth-concurrency.md) retains these
+rules while allowing two fresh Auth lookups in flight per request.
 
 ## Boundaries
 
@@ -30,7 +31,7 @@ The rate-limit operations are synthetic and write no real bookkeeping.
 | Rate-limit storage | Ensure then consume, after access resolves | Ensure then consume, before population/access reads |
 | Population query | After access and rate limiting | Included in the initial four-read group |
 | Status inheritance | One additional `serviceListUsers` when a MEMBER group declares statuses | Same |
-| Verification | Sequential Auth `getUsers` batches of at most 100 unique candidates | Same |
+| Verification | At most two Auth `getUsers` batches in flight per request, each with at most 100 unique candidates | Same |
 
 Both paths use seven logical storage operations before Auth without status
 inheritance, or eight when the merged population requires `serviceListUsers`.
@@ -46,8 +47,9 @@ rejects. Neither returns a partially Auth-verified roster.
 
 - Populations 99, 100, 101, 200 and 201 produce Auth batch sizes
   `[99]`, `[100]`, `[100,1]`, `[100,100]` and `[100,100,1]` on **both** paths.
-  Each batch is deliberately held pending until assertions confirm that the
-  next has not started. Maximum in-flight Auth lookups must remain one.
+  Deferred replies enforce a maximum of two in-flight Auth lookups. Completing
+  either batch admits the next, and out-of-order completion preserves the final
+  population order and exact candidate coverage.
 - Explicit group duplicates and overlap with inherited-status users are merged
   before Auth verification; an explicit member is not discarded for a different
   membership status. The explicit record takes precedence over its inherited
@@ -91,5 +93,5 @@ root:
 node functions/node_modules/vitest/vitest.mjs run --config scripts/performance/member-directory-backend.vitest.config.mjs
 ```
 
-The focused file contains 27 tests. No full Functions suite, live invocation,
-backend benchmark or deployment is required by this measurement-only command.
+No full Functions suite, live invocation, backend benchmark or deployment is
+required by this focused command.

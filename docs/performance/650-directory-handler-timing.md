@@ -6,6 +6,11 @@ response/error contracts. The [read-only trace](650-directory-tracing.md) found
 startup-related first-preflight waits and a separate warm Production POST cost
 that existing traces could not split into application stages.
 
+The later [bounded verification change](650-directory-auth-concurrency.md) allows
+two member-Auth batches in flight per request. It retains this payload and all
+authority/privacy boundaries; the rollout records below describe the original
+sequential instrumentation release.
+
 ## Scope and record
 
 `getSectionMembersMerged` records its roster reads. `getSectionForUser` starts a
@@ -63,7 +68,7 @@ category would need its own payload review.
 | `populationRead` | The directory population query |
 | `inheritanceRead` | Optional full-user query for inherited membership statuses |
 | `mergeProjection` | Existing source selection, deduplication and privacy projection; accumulated across its synchronous parts |
-| `authVerification` | Existing sequential member-Auth verification and final verified filtering |
+| `authVerification` | Fresh member-Auth verification with at most two batches in flight per request, final verified filtering and failure drainage |
 | `sectionRead`, `callerGroupsRead`, `callerStatusRead` | Individual Refresh parallel reads; bundled access does not instrument them separately |
 
 Stages can overlap: Refresh's `access` contains its four child reads, and

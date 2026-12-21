@@ -69,15 +69,35 @@ function toSectionMemberResponse(u: {
   };
 }
 
-/** Auth batch lookups fail closed; missing/unverified accounts never enter the directory. */
+const DIRECTORY_AUTH_BATCH_SIZE = 100;
+const DIRECTORY_AUTH_CONCURRENCY = 2;
+
+/** Fresh, request-local Auth lookups; publish only after every required batch succeeds. */
 async function verifiedDirectoryMembers(members: SectionMemberResponse[], timing?: DirectoryTiming): Promise<SectionMemberResponse[]> {
   const verified = new Set<string>();
-  for (let offset = 0; offset < members.length; offset += 100) {
-    const batch = members.slice(offset, offset + 100).map(({ id }) => ({ uid: id }));
-    const read = () => firebaseAdmin.auth().getUsers(batch);
-    const result = await (timing ? timing.authBatch(batch.length, read) : read());
-    for (const user of result.users) if (user.emailVerified) verified.add(user.uid);
-  }
+  let nextOffset = 0;
+  let failed = false;
+  let firstFailure: unknown;
+  const worker = async (): Promise<void> => {
+    while (!failed && nextOffset < members.length) {
+      const offset = nextOffset;
+      nextOffset += DIRECTORY_AUTH_BATCH_SIZE;
+      try {
+        const batch = members.slice(offset, offset + DIRECTORY_AUTH_BATCH_SIZE).map(({ id }) => ({ uid: id }));
+        const read = () => firebaseAdmin.auth().getUsers(batch);
+        const result = await (timing ? timing.authBatch(batch.length, read) : read());
+        for (const user of result.users) if (user.emailVerified) verified.add(user.uid);
+      } catch (error: unknown) {
+        if (!failed) { failed = true; firstFailure = error; }
+      }
+    }
+  };
+  // Stop admitting work on failure, but observe every started lookup before
+  // returning or emitting completion telemetry. The SDK exposes no cancellation.
+  await Promise.all(Array.from({ length: Math.min(DIRECTORY_AUTH_CONCURRENCY,
+    Math.ceil(members.length / DIRECTORY_AUTH_BATCH_SIZE)) }, worker));
+  if (failed) throw firstFailure;
+  // Auth replies and worker completions are unordered; preserve population order.
   return members.filter((member) => verified.has(member.id));
 }
 
