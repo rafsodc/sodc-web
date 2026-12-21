@@ -116,18 +116,24 @@ function offlineAuthIframeFacade(callbackName) {
 }
 
 /** No request.continue fallback: unknown traffic is refused, never forwarded. */
-export async function installSyntheticTransport(context, localOrigin, ledger, { journey = 'member', deployment = 'measurement', administrator = true, offlineAuthIframe = false } = {}) {
+export async function installSyntheticTransport(context, localOrigin, ledger, { journey = 'member', deployment = 'measurement', administrator = true, offlineAuthIframe = false, observeReadiness = true } = {}) {
   // Fixed inert builds only. Reject an arbitrary profile before any context work.
   const identity = deploymentProfile(deployment);
   if (typeof offlineAuthIframe !== 'boolean' || offlineAuthIframe && (journey !== 'member' || deployment !== 'measurement' || administrator !== false)) {
     throw new Error('unlisted-synthetic-auth-iframe-profile');
   }
+  if (typeof observeReadiness !== 'boolean' || !observeReadiness && (journey !== 'member' || deployment !== 'measurement' || administrator !== false)) {
+    throw new Error('unlisted-synthetic-readiness-observer-profile');
+  }
   const signedIn = ['member', 'admin'].includes(journey);
   const seed = signedIn ? authSeed(Date.now(), deployment, administrator) : null;
-  await context.addInitScript(({ seed, storageKey, fixture, journey }) => {
+  await context.addInitScript(({ seed, storageKey, fixture, journey, observeReadiness }) => {
     if (seed) localStorage.setItem(storageKey, JSON.stringify(seed));
     else localStorage.removeItem(storageKey);
     document.cookie = 'sodc-cookie-preferences=rejected; path=/; SameSite=Lax';
+    // A different measurement can supply its own readiness observer. In
+    // particular, MEMBERS-only Home has no event link for the legacy predicate.
+    if (!observeReadiness) return;
     // The observer is installed before the production entry module executes.
     window.__startupObservations = { longTasks: [], paints: [], shifts: [] };
     window.__startupReadiness = {};
@@ -179,7 +185,7 @@ export async function installSyntheticTransport(context, localOrigin, ledger, { 
         });
       }).observe({ type, buffered: true }); } catch { /* Browser-supported entries only. */ }
     }
-  }, { seed, fixture: { ...fixture, ...identity }, journey, storageKey: `firebase:authUser:${identity.apiKey}:[DEFAULT]` });
+  }, { seed, fixture: { ...fixture, ...identity }, journey, observeReadiness, storageKey: `firebase:authUser:${identity.apiKey}:[DEFAULT]` });
   const fulfill = (route, data, type = 'application/json') => route.fulfill({ status: 200,
     contentType: type, headers: { 'access-control-allow-origin': '*', 'cache-control': 'no-store' },
     body: type === 'application/json' ? JSON.stringify(data) : data });
