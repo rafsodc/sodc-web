@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -8,6 +7,8 @@ import { verifyAuthorizationMigration } from "./check-authorization-migration.mj
 import { parseDeploymentEnvironment, verifyPreflightAttestation } from "./deploy-environment-lib.mjs";
 import { loadPinnedCli, runFunctionsConfigGuard, verifyCreatedEndpointContracts } from "./functions-config-guard.mjs";
 import { GUARD_SCHEMA, GuardError, bytesDigest, requireGuard } from "./functions-config-guard-lib.mjs";
+import { assertDeploymentCompleted, completionObservation, COMPLETION_SCHEMA, deploymentContext, writeCompletion } from "./functions-deploy-completion.mjs";
+import { runFunctionsDeployment } from "./functions-deploy-process.mjs";
 
 /** Hosting resumption must prove any reviewed creation actually completed, even
  * when the Functions command was skipped or its previous post-check failed. */
@@ -30,13 +31,12 @@ export async function verifyCreationsBeforeHosting(root, environment, {verifyCre
 export async function deployGuardedFunctions(root, environment, { guard = runFunctionsConfigGuard,
   cliLoader = loadPinnedCli, verifyPreflight = verifyPreflightAttestation, verifyMigration = verifyAuthorizationMigration,
   verifyCreations = verifyCreatedEndpointContracts,
-  execute = (executable, args) => spawnSync(process.execPath, [executable, ...args], {
-    cwd: root, stdio: "inherit", env: { ...process.env, CLOUDSDK_CORE_DISABLE_PROMPTS: "1" },
-  }) } = {}) {
+  execute = runFunctionsDeployment } = {}) {
   const receipt = await guard(root, environment, { verify: true });
   await verifyPreflight(root, { environment, projectId: receipt.binding.projectId, gitSha: receipt.binding.gitSha });
   await verifyMigration(root, { projectId: receipt.binding.projectId, gitSha: receipt.binding.gitSha });
   const directory = await mkdtemp(path.join(tmpdir(), "sodc-guarded-functions-"));
+  let context, startedAt, observation, dispatched = false;
   try {
     await mkdir(path.join(directory, "env"), { mode: 0o700 });
     const configuration = JSON.parse(await readFile(path.join(root, "firebase.json"), "utf8"));
@@ -75,10 +75,17 @@ export async function deployGuardedFunctions(root, environment, { guard = runFun
     // This file describes the latest attempt; a failed attempt must not leave an
     // older PASS proof that could be mistaken for verification of this release.
     if (hasCreations) await rm(creationProofPath, {force: true});
+    context = await deploymentContext(root, environment, receipt, cli);
+    const contextPath = path.join(directory, "completion-context.json");
+    await writeFile(contextPath, `${JSON.stringify(context)}\n`, {mode: 0o600, flag: "wx"});
+    startedAt = new Date().toISOString();
+    await writeCompletion(root, environment, {schemaVersion: COMPLETION_SCHEMA, status: "IN_PROGRESS", environment, context, startedAt});
     await receipt.assertUnchanged();
+    dispatched = true;
     const result = await execute(cli.executable, ["deploy", "--only", "functions", "--project", environment,
-      "--config", file, "--non-interactive"]);
-    requireGuard(!result.error && result.status === 0, "functions-command-failed");
+      "--config", file, "--non-interactive", "--json"], { root, context, contextPath });
+    observation = completionObservation(result, context);
+    const witness = assertDeploymentCompleted(result, context);
     if (hasCreations) {
       // The enclosing full release must stop before Hosting if provider creation
       // did not produce exactly the reviewed contract and preserve existing ones.
@@ -87,8 +94,19 @@ export async function deployGuardedFunctions(root, environment, { guard = runFun
       await mkdir(path.dirname(creationProofPath), {recursive: true, mode: 0o700});
       await writeFile(creationProofPath, `${JSON.stringify(proof, null, 2)}\n`, {mode: 0o600});
     }
+    await receipt.assertUnchanged();
+    await writeCompletion(root, environment, {schemaVersion: COMPLETION_SCHEMA, status: "PASS", environment, context, startedAt,
+      completedAt: new Date().toISOString(), terminalSuccess: true, witness});
     return result;
   } catch (error) {
+    if (context) {
+      // A best-effort failure record never replaces the original failure. The
+      // previously written IN_PROGRESS already prevents reuse of an old PASS.
+      const status = error instanceof GuardError && error.code === "functions-deployment-partial" ? "PARTIAL"
+        : dispatched ? "UNCONFIRMED" : "BLOCKED";
+      try { await writeCompletion(root, environment, {schemaVersion: COMPLETION_SCHEMA, status, environment, context, startedAt,
+        completedAt: new Date().toISOString(), ...observation}); } catch { /* Leave the non-PASS attempt in place. */ }
+    }
     if (error instanceof GuardError) throw error;
     throw new GuardError("guarded-functions-command-failed");
   } finally {
@@ -101,7 +119,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   (async () => {
     const { environment, fromStage } = parseDeploymentEnvironment(process.argv.slice(2));
     requireGuard(!fromStage, "direct-functions-command-does-not-accept-resume");
+    console.log(`Deploying reviewed Functions to ${environment}; awaiting complete CLI outcomes.`);
     await deployGuardedFunctions(root, environment);
+    console.log("Functions CLI completion confirmed. Provider audit and runtime acceptance remain separate.");
   })().catch((error) => {
     console.error(error instanceof GuardError ? error.message : "Functions deployment blocked: invalid-input.");
     process.exitCode = 1;

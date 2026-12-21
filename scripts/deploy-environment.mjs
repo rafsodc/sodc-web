@@ -19,6 +19,7 @@ import {
 import { parseJsonOutput } from "./deployment-check-lib.mjs";
 import { runFunctionsConfigGuard } from "./functions-config-guard.mjs";
 import { deployGuardedFunctions, verifyCreationsBeforeHosting } from "./functions-deploy.mjs";
+import { verifyFunctionsCompletionBeforeHosting } from "./functions-deploy-completion.mjs";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -64,6 +65,10 @@ async function main() {
     }
     if (step.kind === "functions-creation-verify") {
       await verifyCreationsBeforeHosting(repositoryRoot, environment);
+      return { stdout: "" };
+    }
+    if (step.kind === "functions-completion-verify") {
+      await verifyFunctionsCompletionBeforeHosting(repositoryRoot, environment);
       return { stdout: "" };
     }
     if (step.kind === "guarded-functions-deploy") {
