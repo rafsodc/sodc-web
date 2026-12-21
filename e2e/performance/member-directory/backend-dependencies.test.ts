@@ -40,9 +40,9 @@ const forbiddenHttpGet = vi.spyOn(http, 'get').mockImplementation(() => { throw 
 const forbiddenHttpsGet = vi.spyOn(https, 'get').mockImplementation(() => { throw new Error('network-disabled'); });
 const flush = async () => { for (let n = 0; n < 30; n++) await Promise.resolve(); };
 function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(done => { resolve = done; });
-  return { promise, resolve };
+  let resolve!: (value: T) => void, reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 function person(n: number, overrides: Partial<Person> = {}): Person {
   return { id: `invented-member-${n}`, firstName: 'Invented', lastName: `Person ${n}`,
@@ -135,7 +135,7 @@ describe('measurement-only real callable dependency probes', () => {
   });
 
   describe.each(paths)('%s population', path => {
-    it.each([99, 100, 101, 200, 201])('verifies %i unique candidates in sequential batches of at most100', async count => {
+    it.each([99, 100, 101, 200, 201])('verifies %i unique candidates in batches of at most100 with at most two in flight', async count => {
       const rows = population(count), batchSizes = Array.from({ length: Math.ceil(count / 100) }, (_, index) => Math.min(100, count - index * 100));
       const gates = batchSizes.map(() => deferred<void>());
       let inFlight = 0, maximumInFlight = 0;
@@ -145,19 +145,70 @@ describe('measurement-only real callable dependency probes', () => {
         inFlight++; maximumInFlight = Math.max(maximumInFlight, inFlight);
         await gates[index].promise;
         inFlight--;
-        return { users: ids.map(({ uid }) => ({ uid, emailVerified: true })), notFound: [] };
+        return { users: [...ids].reverse().map(({ uid }) => ({ uid, emailVerified: true })), notFound: [] };
       });
       const pending = call(path);
-      for (const [index, size] of batchSizes.entries()) {
+      let settled = false;
+      const completed = pending.then(value => { settled = true; return { value, error: null }; }, error => { settled = true; return { value: null, error }; });
+      try {
         await flush();
-        expect(storage.authUsers).toHaveBeenCalledTimes(index + 1);
-        expect(storage.authUsers.mock.calls[index][0]).toHaveLength(size);
-        expect(inFlight).toBe(1);
-        gates[index].resolve();
+        expect(storage.authUsers).toHaveBeenCalledTimes(Math.min(2, batchSizes.length));
+        expect(inFlight).toBe(Math.min(2, batchSizes.length));
+        if (batchSizes.length > 1) {
+          gates[1].resolve(); await flush();
+          if (batchSizes.length > 2) {
+            expect(storage.authUsers).toHaveBeenCalledTimes(3); expect(inFlight).toBe(2);
+            gates[2].resolve(); await flush();
+          }
+          expect(inFlight).toBe(1); expect(settled).toBe(false);
+        }
+        gates[0].resolve();
+        const returned = responseRows(path, await pending);
+        expect(returned).toHaveLength(count);
+        expect(returned.map(row => row.id)).toEqual(rows.map(row => row.id));
+        expect(maximumInFlight).toBe(Math.min(2, batchSizes.length));
+        expect(inFlight).toBe(0);
+        expect(storage.authUsers.mock.calls.map(([ids]) => ids.length)).toEqual(batchSizes);
+        expect(storage.authUsers.mock.calls.flatMap(([ids]) => ids.map(({ uid }: { uid: string }) => uid))).toEqual(rows.map(row => row.id));
+      } finally {
+        gates.forEach(gate => gate.resolve());
+        await completed;
       }
-      expect(responseRows(path, await pending)).toHaveLength(count);
-      expect(maximumInFlight).toBe(1);
-      expect(storage.authUsers.mock.calls.flatMap(([ids]) => ids.map(({ uid }: { uid: string }) => uid))).toEqual(rows.map(row => row.id));
+    });
+
+    it('stops queued batches and drains in-flight Auth work before returning a failure', async () => {
+      setPopulation(population(501));
+      const first = deferred<{ users: { uid: string; emailVerified: boolean }[] }>();
+      const second = deferred<{ users: { uid: string; emailVerified: boolean }[] }>();
+      let settled = false;
+      storage.authUsers.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+      const pending = call(path);
+      const completed = pending.then(value => { settled = true; return { value, error: null }; }, error => { settled = true; return { value: null, error }; });
+      try {
+        await flush(); expect(storage.authUsers).toHaveBeenCalledTimes(2);
+        first.reject(new Error('Invented first Auth failure')); await flush();
+        expect(storage.authUsers).toHaveBeenCalledTimes(2); expect(settled).toBe(false);
+        second.resolve({ users: [] });
+        const outcome = await completed;
+        if (path === 'bundle') {
+          expect(outcome.value).toMatchObject({ hasAccess: true, content: { kind: 'MEMBERS', status: 'error' } });
+          expect(outcome.value).not.toHaveProperty('content.members');
+        } else expect(outcome.error).toMatchObject({ code: 'internal', message: 'Internal server error' });
+        expect(storage.authUsers).toHaveBeenCalledTimes(2);
+      } finally {
+        first.resolve({ users: [] }); second.resolve({ users: [] }); await completed;
+      }
+    });
+
+    it('verifies the full candidate population again on a later request without reusing positive results', async () => {
+      const input = population(201); setPopulation(input);
+      expect(responseRows(path, await call(path))).toHaveLength(201);
+      storage.authUsers.mockClear().mockImplementation(async (ids: { uid: string }[]) => ({
+        users: ids.map(({ uid }) => ({ uid, emailVerified: false })), notFound: [],
+      }));
+      expect(responseRows(path, await call(path))).toEqual([]);
+      expect(storage.authUsers.mock.calls.map(([ids]) => ids.length)).toEqual([100, 100, 1]);
+      expect(storage.authUsers.mock.calls.flatMap(([ids]) => ids.map(({ uid }: { uid: string }) => uid))).toEqual(input.map(row => row.id));
     });
 
     it('deduplicates explicit groups/status inheritance before verifying Auth and preserves explicit membership', async () => {
