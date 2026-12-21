@@ -36,5 +36,7 @@ export function installSyntheticTransport(
     deployment?: 'measurement' | 'recovery';
     administrator?: boolean;
     offlineAuthIframe?: boolean;
+    /** Default true. A measurement-only ordinary-member harness may provide its own observer. */
+    observeReadiness?: boolean;
   },
 ): Promise<void>;

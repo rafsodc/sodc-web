@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 
 function readSource(fileName: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), "src", fileName), "utf8");
@@ -13,6 +14,130 @@ function assertOnCallGuard(source: string, functionName: string, guardCall: stri
   expect(guardIdx).toBeGreaterThan(exportIdx);
   expect(guardIdx - exportIdx).toBeLessThan(maxDistance);
 }
+
+type TimedDirectoryName = "getSectionForUser" | "getSectionMembersMerged";
+
+function entryContract(condition: unknown, detail: string): asserts condition {
+  if (!condition) throw new Error(`Timed directory entry contract: ${detail}`);
+}
+
+function identifier(node: ts.Node | undefined, name: string): boolean {
+  return !!node && ts.isIdentifier(node) && node.text === name;
+}
+
+function stringLiteral(node: ts.Node | undefined, value: string): boolean {
+  return !!node && ts.isStringLiteral(node) && node.text === value;
+}
+
+function namedCall(node: ts.Node | undefined, name: string): node is ts.CallExpression {
+  return !!node && ts.isCallExpression(node) && !node.questionDotToken && identifier(node.expression, name);
+}
+
+function requestUid(node: ts.Node | undefined): boolean {
+  if (!node || !ts.isPropertyAccessExpression(node) || node.questionDotToken || node.name.text !== "uid" || !ts.isNonNullExpression(node.expression)) return false;
+  const auth = node.expression.expression;
+  return ts.isPropertyAccessExpression(auth) && !auth.questionDotToken && auth.name.text === "auth" && identifier(auth.expression, "request");
+}
+
+function assertTimedGuard(statement: ts.Statement | undefined, stage: string, guard: string, args: ((node: ts.Node) => boolean)[]): void {
+  entryContract(statement && ts.isExpressionStatement(statement) && ts.isAwaitExpression(statement.expression), `${stage} must be awaited at entry`);
+  const call = statement.expression.expression;
+  entryContract(namedCall(call, "directoryStage") && call.arguments.length === 3 && identifier(call.arguments[0], "timing") && stringLiteral(call.arguments[1], stage), `${stage} wrapper`);
+  const action = call.arguments[2];
+  entryContract(ts.isArrowFunction(action) && action.parameters.length === 0 && !action.modifiers?.length && namedCall(action.body, guard), `${stage} direct guard callback`);
+  const guardedCall = action.body;
+  entryContract(guardedCall.arguments.length === args.length && args.every((matches, index) => matches(guardedCall.arguments[index])), `${stage} exact guard arguments`);
+}
+
+function assertTimingMethod(statement: ts.Statement | undefined, method: string, args: ((node: ts.Node) => boolean)[], optional: boolean): void {
+  entryContract(statement && ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression), `${method} timing statement`);
+  const call = statement.expression, member = call.expression;
+  entryContract(!call.questionDotToken && ts.isPropertyAccessExpression(member) && identifier(member.expression, "timing") && member.name.text === method && Boolean(member.questionDotToken) === optional,
+    `${method} timing receiver`);
+  entryContract(call.arguments.length === args.length && args.every((matches, index) => matches(call.arguments[index])), `${method} timing arguments`);
+}
+
+/** Exact entry ordering, rather than a text-distance allowance into an extracted core. */
+function assertTimedDirectoryEntry(source: string, functionName: TimedDirectoryName): void {
+  const parsed = ts.createSourceFile("sections.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const exports = parsed.statements.filter((statement): statement is ts.VariableStatement => ts.isVariableStatement(statement) &&
+    statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword) === true &&
+    statement.declarationList.declarations.some(declaration => identifier(declaration.name, functionName)));
+  entryContract(exports.length === 1 && (exports[0].declarationList.flags & ts.NodeFlags.Const) !== 0 && exports[0].declarationList.declarations.length === 1, "one exported const callable");
+  const declaration = exports[0].declarationList.declarations[0];
+  entryContract(namedCall(declaration.initializer, "onCall") && declaration.initializer.arguments.length === 2, "real onCall initializer");
+  const callback = declaration.initializer.arguments[1];
+  entryContract(ts.isArrowFunction(callback) && callback.modifiers?.length === 1 && callback.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword &&
+    callback.parameters.length === 1 && identifier(callback.parameters[0].name, "request") && ts.isBlock(callback.body), "async request callback");
+  const [recorder, guarded] = callback.body.statements;
+  entryContract(callback.body.statements.length === 2 && ts.isVariableStatement(recorder) && (recorder.declarationList.flags & ts.NodeFlags.Const) !== 0 &&
+    recorder.declarationList.declarations.length === 1 && identifier(recorder.declarationList.declarations[0].name, "timing"), "only recorder before protected try");
+  const initializer = recorder.declarationList.declarations[0].initializer;
+  const bundle = functionName === "getSectionForUser";
+  const recorderCall = bundle && initializer && ts.isConditionalExpression(initializer) ? initializer.whenTrue : initializer;
+  entryContract(namedCall(recorderCall, "createDirectoryTiming") && recorderCall.arguments.length === 1 &&
+    stringLiteral(recorderCall.arguments[0], bundle ? "section-content" : "members-refresh"), "fixed recorder initializer");
+  if (bundle) {
+    entryContract(initializer && ts.isConditionalExpression(initializer) && ts.isBinaryExpression(initializer.condition) &&
+      initializer.condition.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken && stringLiteral(initializer.condition.right, "SECTION") &&
+      identifier(initializer.whenFalse, "undefined"), "SECTION-only recorder selection");
+    const content = initializer.condition.left;
+    entryContract(ts.isPropertyAccessExpression(content) && Boolean(content.questionDotToken) && content.name.text === "content" &&
+      ts.isPropertyAccessExpression(content.expression) && !content.expression.questionDotToken && content.expression.name.text === "data" && identifier(content.expression.expression, "request"),
+    "recorder reads only request content");
+  }
+  entryContract(guarded && ts.isTryStatement(guarded) && guarded.tryBlock.statements.length === (bundle ? 2 : 3), "guarded body has no earlier business work");
+  assertTimedGuard(guarded.tryBlock.statements[0], "authorization", "requireEnabled", [node => identifier(node, "request")]);
+  if (!bundle) assertTimedGuard(guarded.tryBlock.statements[1], "rateLimit", "enforceRateLimit", [node => stringLiteral(node, "getSectionMembersMerged"), requestUid]);
+  const returned = guarded.tryBlock.statements[bundle ? 1 : 2];
+  entryContract(ts.isReturnStatement(returned) && returned.expression && ts.isAwaitExpression(returned.expression), "core must be returned and awaited after guards");
+  const core = returned.expression.expression;
+  entryContract(namedCall(core, bundle ? "getSectionForUserCore" : "getSectionMembersMergedCore") && core.arguments.length === 2 &&
+    identifier(core.arguments[0], "request") && identifier(core.arguments[1], "timing"), "exact protected core and arguments");
+  const caught = guarded.catchClause;
+  entryContract(caught?.variableDeclaration && identifier(caught.variableDeclaration.name, "error") && caught.block.statements.length === 2, "catch only classifies and rethrows");
+  assertTimingMethod(caught.block.statements[0], "outcome", [node => stringLiteral(node, "error"), node => identifier(node, "error")], bundle);
+  const rethrow = caught.block.statements[1];
+  entryContract(ts.isThrowStatement(rethrow) && identifier(rethrow.expression, "error"), "preserve original guard/core error");
+  entryContract(guarded.finallyBlock?.statements.length === 1, "finally only finishes timing");
+  assertTimingMethod(guarded.finallyBlock.statements[0], "finish", [], bundle);
+}
+
+function timedEntryFixture(functionName: TimedDirectoryName): string {
+  const bundle = functionName === "getSectionForUser", optional = bundle ? "?." : ".";
+  return `export const ${functionName} = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+    const timing = ${bundle ? "request.data?.content === 'SECTION' ? createDirectoryTiming('section-content') : undefined" : "createDirectoryTiming('members-refresh')"};
+    try {
+      await directoryStage(timing, 'authorization', () => requireEnabled(request));
+      ${bundle ? "" : "await directoryStage(timing, 'rateLimit', () => enforceRateLimit('getSectionMembersMerged', request.auth!.uid));"}
+      return await ${functionName}Core(request, timing);
+    } catch (error: unknown) { timing${optional}outcome('error', error); throw error; }
+    finally { timing${optional}finish(); }
+  });`;
+}
+
+describe("timed directory entry AST controls", () => {
+  it.each(["getSectionForUser", "getSectionMembersMerged"] as const)("accepts the exact %s guard shape independently of formatting", functionName => {
+    expect(() => assertTimedDirectoryEntry(timedEntryFixture(functionName), functionName)).not.toThrow();
+  });
+  it.each([
+    ["removed authorization", (source: string) => source.replace("await directoryStage(timing, 'authorization', () => requireEnabled(request));", "")],
+    ["unawaited authorization", (source: string) => source.replace("await directoryStage(timing, 'authorization'", "directoryStage(timing, 'authorization'")],
+    ["wrong auth request", (source: string) => source.replace("requireEnabled(request)", "requireEnabled(otherRequest)")],
+    ["removed rate limit", (source: string) => source.replace("await directoryStage(timing, 'rateLimit', () => enforceRateLimit('getSectionMembersMerged', request.auth!.uid));", "")],
+    ["wrong rate bucket", (source: string) => source.replace("enforceRateLimit('getSectionMembersMerged'", "enforceRateLimit('other'")],
+    ["wrong rate user", (source: string) => source.replace("request.auth!.uid", "otherRequest.auth!.uid")],
+    ["core before authorization", (source: string) => source.replace("return await getSectionMembersMergedCore(request, timing);", "")
+      .replace("try {", "try { return await getSectionMembersMergedCore(request, timing);")],
+    ["core before rate limit", (source: string) => source.replace("return await getSectionMembersMergedCore(request, timing);", "")
+      .replace("await directoryStage(timing, 'rateLimit'", "return await getSectionMembersMergedCore(request, timing); await directoryStage(timing, 'rateLimit'")],
+    ["unawaited core", (source: string) => source.replace("return await getSectionMembersMergedCore", "return getSectionMembersMergedCore")],
+    ["guard bypass in catch", (source: string) => source.replace("throw error;", "return await getSectionMembersMergedCore(request, timing);")],
+    ["business work before try", (source: string) => source.replace("try {", "await getSectionMembersMergedCore(request, timing); try {")],
+  ] as const)("rejects %s", (_name, mutate) => {
+    expect(() => assertTimedDirectoryEntry(mutate(timedEntryFixture("getSectionMembersMerged")), "getSectionMembersMerged")).toThrow("Timed directory entry contract:");
+  });
+});
 
 describe("function entry guard contracts", () => {
   it("enforces expected auth guards on callable entry points", () => {
@@ -49,10 +174,10 @@ describe("function entry guard contracts", () => {
     assertOnCallGuard(membership, "resignMembership", "requireEnabled(request);");
 
     const sections = readSource("sections.ts");
-    assertOnCallGuard(sections, "getSectionMembersMerged", "requireEnabled(request);");
+    assertTimedDirectoryEntry(sections, "getSectionMembersMerged");
     assertOnCallGuard(sections, "getSectionMemberNamesByIds", "requireEnabled(request);");
     expect(sections).toContain("await requireSectionModerator(sectionId, actor.uid, actor.isAdmin)");
-    assertOnCallGuard(sections, "getSectionForUser", "requireEnabled(request);");
+    assertTimedDirectoryEntry(sections, "getSectionForUser");
     assertOnCallGuard(sections, "getSectionEventsForUser", "requireEnabled(request);");
     assertOnCallGuard(sections, "getEventForUser", "requireEnabled(request);");
 
@@ -245,12 +370,7 @@ describe("function entry guard contracts", () => {
     );
 
     const sections = readSource("sections.ts");
-    assertOnCallGuard(
-      sections,
-      "getSectionMembersMerged",
-      "enforceRateLimit(\"getSectionMembersMerged\"",
-      250
-    );
+    assertTimedDirectoryEntry(sections, "getSectionMembersMerged");
 
     const checkout = readSource("paymentCheckoutCallables.ts");
     for (const fn of ["createTicketCheckoutSession", "createEventBookingCheckoutSession"]) {

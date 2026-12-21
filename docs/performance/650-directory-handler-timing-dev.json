@@ -1,0 +1,187 @@
+{
+  "schema": "sodc-directory-handler-timing-dev-results/v1",
+  "source": "198ba001f8ffe1225db82f4dc034f47d55cced7a",
+  "environment": "dev",
+  "project": "sodc-web",
+  "observations": [
+    {
+      "step": "directory-entry",
+      "observedAt": "2026-12-20T12:31:40.297131Z",
+      "service": "getsectionforuser",
+      "revision": "getsectionforuser-00086-deg",
+      "displayedCount": 6,
+      "totalCount": 6,
+      "refreshEnabled": true,
+      "resourceDurationMs": 749.5999999642372,
+      "httpStatus": 200,
+      "timing": {
+        "schema": "directory.handler.timing",
+        "message": "directory.handler.timing",
+        "path": "section-content",
+        "surface": "members",
+        "outcome": "success",
+        "errorCode": null,
+        "totalMs": 470.2143529999885,
+        "stages": {
+          "authorization": 135.47186500002863,
+          "access": 29.707235000038054,
+          "rateLimit": 59.86510900000576,
+          "populationRead": 14.893517000018619,
+          "inheritanceRead": 18.106176999979652,
+          "mergeProjection": 0.7780289999791421,
+          "authVerification": 208.6307510000188,
+          "sectionRead": null,
+          "callerGroupsRead": null,
+          "callerStatusRead": null
+        },
+        "candidateCount": 6,
+        "returnedCount": 6,
+        "authBatchAttempts": 1,
+        "authBatchSuccesses": 1,
+        "authBatchMaxDurationMs": 208.28664099995513
+      }
+    },
+    {
+      "step": "warm-return",
+      "observedAt": "2026-12-20T12:31:56.884769Z",
+      "service": "getsectionforuser",
+      "revision": "getsectionforuser-00086-deg",
+      "displayedCount": 6,
+      "totalCount": 6,
+      "refreshEnabled": true,
+      "resourceDurationMs": 459,
+      "httpStatus": 200,
+      "timing": {
+        "schema": "directory.handler.timing",
+        "message": "directory.handler.timing",
+        "path": "section-content",
+        "surface": "members",
+        "outcome": "success",
+        "errorCode": null,
+        "totalMs": 354.82506000000285,
+        "stages": {
+          "authorization": 31.789804000000004,
+          "access": 30.52994200005196,
+          "rateLimit": 43.00444599997718,
+          "populationRead": 15.229695999994874,
+          "inheritanceRead": 15.44049399998039,
+          "mergeProjection": 0.17374599998584017,
+          "authVerification": 218.3754740000004,
+          "sectionRead": null,
+          "callerGroupsRead": null,
+          "callerStatusRead": null
+        },
+        "candidateCount": 6,
+        "returnedCount": 6,
+        "authBatchAttempts": 1,
+        "authBatchSuccesses": 1,
+        "authBatchMaxDurationMs": 218.3277250000392
+      }
+    },
+    {
+      "step": "refresh",
+      "observedAt": "2026-12-20T12:32:04.878718Z",
+      "service": "getsectionmembersmerged",
+      "revision": "getsectionmembersmerged-00158-cil",
+      "displayedCount": 6,
+      "totalCount": 6,
+      "refreshEnabled": true,
+      "resourceDurationMs": 665.2999999523163,
+      "httpStatus": 200,
+      "timing": {
+        "schema": "directory.handler.timing",
+        "message": "directory.handler.timing",
+        "path": "members-refresh",
+        "surface": "members",
+        "outcome": "success",
+        "errorCode": null,
+        "totalMs": 429.04257100005634,
+        "stages": {
+          "authorization": 109.52077000000281,
+          "access": 40.76189400005387,
+          "rateLimit": 45.536675000039395,
+          "populationRead": 40.27358400000958,
+          "inheritanceRead": 15.189791000040714,
+          "mergeProjection": 0.4651399999856949,
+          "authVerification": 216.37201099999947,
+          "sectionRead": 21.86409200000344,
+          "callerGroupsRead": 29.228312999999616,
+          "callerStatusRead": 31.03570300003048
+        },
+        "candidateCount": 6,
+        "returnedCount": 6,
+        "authBatchAttempts": 1,
+        "authBatchSuccesses": 1,
+        "authBatchMaxDurationMs": 216.10835100000259
+      }
+    }
+  ],
+  "schemaValidation": {
+    "validRecords": 3,
+    "invalidRecords": 0,
+    "payloadFields": 13,
+    "stageFields": 10,
+    "attribution": "Three serial browser requests matched by fixed service/path, new revision and bounded window; no request identifiers or bodies retained."
+  },
+  "rollout": {
+    "status": "PARTIAL_ROLLOUT_TIMING_TARGETS_CURRENT_ALL85_ACTIVE",
+    "runnerReportedExitCode": 0,
+    "successLines": 81,
+    "metadataChangedEndpoints": 82,
+    "activeEndpoints": 85,
+    "unchangedEndpoints": [
+      "deleteMyAccount",
+      "finalizeSectionFileReplacement",
+      "finalizeSectionFileUpload"
+    ],
+    "directoryTargetsCurrent": true,
+    "separateRetryPerformed": false,
+    "provider429Notices": 5,
+    "configurationComparison": "PASS_METADATA_PRESERVATION_WITH_APPROVED_DEFAULT_RESETS",
+    "configurationMismatches": 0,
+    "fileFinalizerObservedMaxima": 20,
+    "other79DefaultResetFields": "still absent; effective maxima unknown",
+    "sourceDefaultResetMeaning": "Reviewed permission to attempt resets, not proof all resets occurred."
+  },
+  "audit": {
+    "summary": {
+      "pass": 30,
+      "fail": 0,
+      "warn": 4,
+      "skip": 1
+    },
+    "changedResult": "recent-errors: pass to warn; bounded follow-up returned only provider deployment-quota records",
+    "hostingSha": "6ec8bce28feb9888a63d40fa066b36f01b8f696d",
+    "deploymentWindowDiagnostics": {
+      "since": "2026-12-20T12:24:00Z",
+      "until": "2026-12-20T12:35:10.640Z",
+      "returnedErrorRecords": 31,
+      "queryLimit": 101,
+      "limitReached": false,
+      "categoryCounts": {
+        "provider-function-deployment-quota": 31
+      },
+      "providerMethod": "google.cloud.functions.v2.FunctionService.UpdateFunction",
+      "providerStatusCode": 8,
+      "runtimeErrorRecordsReturned": 0,
+      "auditTwentyRecordWarningWasCapped": true
+    }
+  },
+  "scope": {
+    "privateRowsOrContactsRetained": false,
+    "credentialsOrRequestBodiesRetained": false,
+    "secretPayloadRead": false,
+    "productionAction": false,
+    "hostingOrDataConnectDeployment": false,
+    "operatorFixtureOrBusinessWrites": false,
+    "operatorEmailsOrPayments": false
+  },
+  "limits": [
+    "Three sequential unthrottled observations, not a latency cohort or Production benchmark.",
+    "Roster count/read usability checked; private rows and contacts not copied. Privacy/projection parity covered by local installed-SDK tests.",
+    "CORS/startup/SDK verification/serialization/logging/transfer are outside handler-stage measurements; do not subtract these independent observations as a complete attribution.",
+    "Dev has six candidates and one Auth batch. This cannot establish cost for the Production roster or justify skipped verification, longer private caching or parallel Auth batches.",
+    "SDK/platform logs can carry their existing operational metadata; only this application timing payload is covered by the exact allowlist.",
+    "This is instrumentation validation, not an optimization or a latency SLA."
+  ]
+}
