@@ -49,7 +49,8 @@ export const guestTicket = { firstName: 'Synthetic', lastName: 'Guest', eventTit
   dietaryRequirements: 'Invented dietary note', dietaryEditable: true, paymentDueAt: '2030-05-31T12:00:00.000Z',
   paymentStatus: 'UNPAID', cancelled: false, version: 1 };
 
-export function authSeed(now = Date.now(), deployment = 'measurement') {
+export function authSeed(now = Date.now(), deployment = 'measurement', administrator = true) {
+  if (typeof administrator !== 'boolean') throw new Error('invalid-synthetic-role');
   const identity = deploymentProfile(deployment);
   const seconds = Math.floor(now / 1000);
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -57,7 +58,7 @@ export function authSeed(now = Date.now(), deployment = 'measurement') {
   const token = `${encode({ alg: 'none', typ: 'JWT' })}.${encode({
     aud: identity.projectId, iss: `https://securetoken.google.com/${identity.projectId}`,
     sub: fixture.uid, user_id: fixture.uid, email: fixture.email, email_verified: true,
-    auth_time: seconds, iat: seconds, exp: seconds + 86400, enabled: true, admin: true,
+    auth_time: seconds, iat: seconds, exp: seconds + 86400, enabled: true, admin: administrator,
     securityVersion: 1, firebase: { sign_in_provider: 'password', identities: { email: [fixture.email] } },
   })}.synthetic`;
   return { uid: fixture.uid, email: fixture.email, emailVerified: true, displayName: 'Synthetic Member',
@@ -82,12 +83,47 @@ const queries = {
   ListSectionTicketAccessGroups: () => ({ userGroups: [group] }),
 };
 
+// Firebase Auth proactively initializes its popup/redirect resolver on mobile.
+// This opt-in facade models initialization only: no DOM iframe, OAuth event or
+// Google request is created. Cross-origin Auth behavior and GAPI cost are not measured.
+function offlineAuthIframeFacade(callbackName) {
+  const fail = () => { throw new Error('unlisted-synthetic-auth-iframe-operation'); };
+  const filter = () => true;
+  const iframe = {
+    restyle(options) { if (options?.setHideOnLeave !== false) fail(); return Promise.resolve(); },
+    ping(callback) { if (typeof callback !== 'function') fail(); callback(); return Promise.resolve(); },
+    register(name, handler, messageFilter) {
+      if (name !== 'authEvent' || typeof handler !== 'function' || messageFilter !== filter) fail();
+      // Deliberately never emit a popup/redirect authentication event.
+    },
+    send(name, data, callback, messageFilter) {
+      if (name !== 'webStorageSupport' || data?.type !== name || typeof callback !== 'function' || messageFilter !== filter) fail();
+      callback([{ webStorageSupport: true }]);
+    },
+  };
+  const context = { open(options, ready) {
+    const url = new URL(options?.url);
+    if (url.origin !== 'https://bundle-measurement.invalid' || url.pathname !== '/__/auth/iframe' || url.hash || url.username || url.password || url.port ||
+        url.searchParams.get('apiKey') !== 'bundle-measurement-public-placeholder' || url.searchParams.get('appName') !== '[DEFAULT]' ||
+        !url.searchParams.get('v') || [...url.searchParams.keys()].some(key => !['apiKey', 'appName', 'v', 'eid', 'fw'].includes(key)) ||
+        options.messageHandlersFilter !== filter || typeof ready !== 'function') fail();
+    return Promise.resolve(ready(iframe));
+  } };
+  window.gapi = { iframes: { Iframe: function SyntheticIframe() {}, CROSS_ORIGIN_IFRAMES_FILTER: filter, getContext: () => context },
+    load(module, options) { if (module !== 'gapi.iframes' || typeof options?.callback !== 'function') fail(); options.callback(); } };
+  if (typeof window[callbackName] !== 'function') fail();
+  window[callbackName]();
+}
+
 /** No request.continue fallback: unknown traffic is refused, never forwarded. */
-export async function installSyntheticTransport(context, localOrigin, ledger, { journey = 'member', deployment = 'measurement' } = {}) {
+export async function installSyntheticTransport(context, localOrigin, ledger, { journey = 'member', deployment = 'measurement', administrator = true, offlineAuthIframe = false } = {}) {
   // Fixed inert builds only. Reject an arbitrary profile before any context work.
   const identity = deploymentProfile(deployment);
+  if (typeof offlineAuthIframe !== 'boolean' || offlineAuthIframe && (journey !== 'member' || deployment !== 'measurement' || administrator !== false)) {
+    throw new Error('unlisted-synthetic-auth-iframe-profile');
+  }
   const signedIn = ['member', 'admin'].includes(journey);
-  const seed = signedIn ? authSeed(Date.now(), deployment) : null;
+  const seed = signedIn ? authSeed(Date.now(), deployment, administrator) : null;
   await context.addInitScript(({ seed, storageKey, fixture, journey }) => {
     if (seed) localStorage.setItem(storageKey, JSON.stringify(seed));
     else localStorage.removeItem(storageKey);
@@ -156,6 +192,12 @@ export async function installSyntheticTransport(context, localOrigin, ledger, { 
     const record = { method: request.method(), origin: url.origin, path: url.pathname, operation: null };
     try {
       if (url.protocol !== 'https:' || url.port || url.username || url.password) throw new Error('unlisted-origin');
+      if (offlineAuthIframe && url.origin === 'https://apis.google.com' && url.pathname === '/js/api.js' && request.method() === 'GET') {
+        const callback = url.searchParams.get('onload');
+        if (url.hash || !/^__iframefcb(?:0|[1-9][0-9]{0,5})$/.test(callback ?? '') || url.search !== `?onload=${callback}`) throw new Error('unlisted-synthetic-auth-iframe-loader');
+        ledger.synthetic.push({ ...record, operation: 'synthetic-gapi-auth-iframe-loader' });
+        await fulfill(route, `(${offlineAuthIframeFacade.toString()})(${JSON.stringify(callback)});`, 'application/javascript'); return;
+      }
       if (url.hostname === 'www.google.com' && url.pathname === '/recaptcha/enterprise.js' && request.method() === 'GET') {
         ledger.synthetic.push({ ...record, operation: 'synthetic-recaptcha-loader' });
         await fulfill(route, 'window.grecaptcha={enterprise:{ready:function(fn){fn()},render:function(container,options){options.callback();return 0},execute:function(){return Promise.resolve("synthetic-recaptcha-no-credential")}}};', 'application/javascript'); return;
