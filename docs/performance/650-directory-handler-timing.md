@@ -127,7 +127,61 @@ body, contact data, credential or raw application log dump.
 This user-authorized Dev validation does not authorize Production deployment.
 No physical-phone test is needed. #650 stays open.
 
-## Dev validation — 20 December 2026
+## Dev recovery — 20 December 2026
+
+Dev recovery is complete for the exercised scope. Local integration
+`4d4293e9835455c5584d30dd7303aa1f537cd90c` combined the reviewed #761 source
+with merged #762/#763 tooling. Its production TypeScript remained byte-identical
+to `198ba001`; the integration had genuine local preflight, not a separate
+GitHub CI run. Preflight passed 1,900 frontend tests and 2,469 Functions tests,
+lint/build, generated-SDK drift, exact configuration and template-readiness checks.
+
+The first recovery proposal `83729fea` ended `UNCONFIRMED`: 82 deployment
+fingerprints changed and the same three Functions retained their old fingerprints.
+That record and its sealed evidence remain unchanged; the cause of the missing
+completion evidence is still unproven. The user's explicit retry instruction
+authorized one further same-scope attempt. Fresh proposal `cc39f38f` retained the
+same source/build/tools, protected contracts and all 81 reset rows; only its
+baseline hash moved to reflect those 82 fingerprints. The fresh exact-scope
+review was by the agent under that instruction, not a claim that the user had
+reviewed an unseen new hash.
+
+The retry returned `PASS` with terminal success and a valid `COMPLETE` witness
+covering all 85 Functions: 82 unchanged skips and successful updates to
+`deleteMyAccount`, `finalizeSectionFileReplacement` and
+`finalizeSectionFileUpload`. All 85 were ACTIVE/latest-only, with zero mismatches
+in the saved guard's supported protected-setting projections.
+
+All 81 reset maximum fields were absent in the Functions API. Separate GET-only
+Cloud Run service/revision observations established current configured ceilings:
+82 Functions at 20, including all 81 reset targets, and three maintenance Functions
+at 1. All 85 were ready and serving latest-only traffic. These are point-in-time
+configured ceilings; quotas may be more restrictive and future provider defaults
+are not guaranteed. This does not establish archive/executable equality.
+
+The existing Dev administrator's directory entry, Home return and Refresh each
+settled at six of six members, with empty search, enabled Refresh and no error.
+Exactly three valid 13-field/10-stage records and three HTTP 200 POSTs matched
+the serial windows. Refresh's initial in-flight state was awaited without a
+second click. These are scoped six-member acceptance observations, not a benchmark
+or Production attribution. Home was restored signed in, with request inspection off.
+
+The post-audit had 30 passes, zero failures, four warnings and one skip. Its
+30-minute window still included eight quota-error records from the first recovery;
+the bounded retry deployment window had zero ERROR records. #762 fixed the audit
+summary's warning-wrapper false positive; #763 now rejects incomplete or missing
+CLI completion. The successful retry recovered Dev without relabelling the earlier
+failed outcomes. No Hosting, Data Connect or Production deployment, operator
+business edit, fixture/account change, payment or email was performed.
+
+Local sealed evidence, not publicly uploaded:
+
+- Successful recovery: `.firebase/release-evidence/650-dev-recovery-complete-20261220-4d4293e-retry1/`,
+  18 payloads; manifest SHA-256 `e881f55c91faa306f45fc5ed053be032b6998fe42dba1595e40c5d90bb32b8fd`.
+- Preserved first recovery: `.firebase/release-evidence/650-dev-recovery-unconfirmed-20261220-4d4293e/`,
+  14 payloads; manifest SHA-256 `7f3bbbec592894f22175d0da10306490a39825df987af1490b4236d731e65204`.
+
+## Initial Dev validation — 20 December 2026 (historical)
 
 The user approved exact proposal `a9222fa1…` for runtime source `198ba001…`:
 all 85 Functions through the supported `deploy:functions` runner, preserving
@@ -147,12 +201,12 @@ Firebase reported five HTTP 429 quota notices, only 81 successful-update lines
 and no final completion banner. Fresh metadata found 85 ACTIVE Functions, with
 82 changed revision/build/source/update fingerprints. `deleteMyAccount`,
 `finalizeSectionFileReplacement` and `finalizeSectionFileUpload` retained their
-old fingerprints, so Dev is a **mixed release**: those three Functions still run
+old fingerprints, so Dev was a **mixed release**: those three Functions still ran
 the previous deployment's code. `unsubscribeAnnouncement` had a new revision
 despite lacking a success line. Exit 0 is not evidence of an all-85 successful rollout. No second
-deployment or raw retry was attempted.
+deployment or raw retry was attempted at that stage.
 
-The two instrumented services are current:
+At that stage, the two instrumented service revisions were:
 
 - `getSectionForUser`: `getsectionforuser-00086-deg`.
 - `getSectionMembersMerged`: `getsectionmembersmerged-00158-cil`.
@@ -160,10 +214,11 @@ The two instrumented services are current:
 The read-only all-85 comparison found zero drift in the saved guard's supported
 application/managed environment, runtime/trigger, exact secret bindings, invoker,
 Scheduler and secret-metadata projections, allowing only the reviewed max resets
-and normal deployment provenance changes. Both unchanged file finalizers still
-explicitly report 20; the other 79 reset fields remain absent, which does not
-establish their effective caps. This is not archive/executable equality or a full IAM/Task-queue
-audit. Hosting still serves `6ec8bce2…`. The normal audit has zero failures
+and normal deployment provenance changes. At that stage, both unchanged file
+finalizers still explicitly reported 20; the other 79 reset fields remained
+absent, which did not establish their effective caps. This was not
+archive/executable equality or a full IAM/Task-queue audit. Hosting still served
+`6ec8bce2…`. The normal audit had zero failures
 (30 pass, four warnings, one skip). A bounded diagnostic read from 12:24 to
 12:35:10 UTC returned 31 ERROR records, all provider `UpdateFunction`
 quota/status-8 records, with no runtime-error records returned. The audit's
@@ -195,7 +250,8 @@ these are serial unthrottled observations, not a benchmark, SLA or Production
 attribution. Production's larger roster and batch count remain unmeasured at
 this stage. No skipped verification, extra concurrency, longer private cache or
 compression change follows from these observations. The instrumentation is
-validated in Dev; the partial global rollout remains an operational follow-up.
+validated in Dev; at that stage the partial global rollout remained an operational
+follow-up. The later recovery is recorded above.
 
 ## Review follow-up
 
@@ -204,8 +260,12 @@ the 85-endpoint manifest equality and full 2,467-test Functions result. It could
 not access the Mac-local evidence archive, so its Dev assessment checked the
 committed records' consistency rather than independently repeating live reads.
 
-The review identified a pre-existing gap: a parallel Auth-batch mutation passed
-the full suite at both base and head. A follow-up test holds each batch open and
+The earlier review identified a Functions-suite coverage gap: a parallel
+Auth-batch mutation passed that suite at both base and reviewed head. It did not
+escape all CI: #759's separate 27-probe step, configured by
+`scripts/performance/member-directory-backend.vitest.config.mjs`, already caught
+the mutation with six failures across the 101/200/201-member cases. The follow-up
+tests add protection inside the Functions suite: each holds a batch open and
 requires the next batch to wait, for both directory callable paths. This protects
 the existing sequential behaviour; it changes no runtime source or Dev state.
 All 109 focused cases pass, including 49 handler cases, alongside Functions lint
@@ -215,12 +275,10 @@ or an edit to runtime source. An extra editor/all-tests type check caught two
 new test casts, which were replaced by response narrowing; its remaining 88
 diagnostics are identical to the reviewed head's baseline, ignoring line offsets.
 
-Before another Functions release, investigate the partial-rollout/exit-status
-discrepancy and prepare a fresh exact proposal against the actual mixed Dev
-baseline. Any further deployment needs its own authorization and post-deploy
-verification; the prior review/receipt is not a reusable retry permit. Establish
-effective limits from authoritative provider observations for the 79 absent
-maximum fields before a Production proposal; Production also needs its own fresh
-inventory and configuration review. The warning wrapper's literal
-`0 warnings` false positive is a separate tooling follow-up. No Production
-authorization or further cloud action follows from this code review.
+The former Dev release hold has been cleared by the tooling fixes and successful
+recovery above. The initial failures remain historical, and their records are not
+reusable retry permits. After stack review/merge, Production still requires its
+own fresh inventory, configured-limit observations, exact configuration review,
+genuine preflight, separate execution authorization and scoped acceptance. Dev
+approval and its observed limits do not transfer. No Production authorization or
+further cloud action follows from this code review.
