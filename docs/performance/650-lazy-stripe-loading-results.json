@@ -37,6 +37,9 @@
     "manifestSha256": "0a6c492a3a3b609c7899113e497eb7053b37374b3f4838ffd03e25f53c2beee3"
   },
   "method": {
+    "timingClass": "instrumented wall-clock timings",
+    "instrumentationQualification": "Node filesystem permission checks and JavaScript filesystem-read wrappers add per-module work and can change baseline/candidate deltas; values are not plain-Node or Production estimates.",
+    "instrumentationOverheadCalibrated": false,
     "samplesAreFreshNodeProcesses": true,
     "filesystemCache": "warm",
     "guardPreloadsNodeBuiltins": true,
@@ -630,12 +633,45 @@
     "manifestSha256": "974609c189f11f3beab32b97b7d9373e9fdccccfaf221d60fb1eb04949a2552b",
     "contents": "full timing records, module vectors, manifest, guards, policies, negative controls, source/build hashes and logs"
   },
+  "externalReviewComparison": {
+    "provenance": "Reported in the external PR #766 review; not author-reproduced, with raw samples and harness not independently verified here.",
+    "reportedFreshPairs": 20,
+    "sameHarnessAsAuthor": false,
+    "optionsRequestsBeforeFactory": 0,
+    "direction": "candidate minus baseline",
+    "reportedRoundedMediansMs": [
+      {
+        "setup": "Node permissions plus JavaScript test guard",
+        "entryDelta": -32,
+        "entryDeltaApproximate": true,
+        "firstFactoryDelta": 32.7
+      },
+      {
+        "setup": "Node permissions only",
+        "entryDelta": -24.5,
+        "firstFactoryDelta": 24.4
+      },
+      {
+        "setup": "OS network denial only",
+        "entryDelta": -13.5,
+        "firstFactoryDelta": 15.1
+      }
+    ],
+    "pooledWithAuthorCohorts": false,
+    "usedToRescaleAuthorObservations": false,
+    "interpretation": "Supports the qualitative load-time shift and instrumentation sensitivity. The author startup headline is roughly 2.5–3 times the reported OS-only startup delta, but this cross-harness comparison is not a calibration factor or a Production estimate."
+  },
   "limits": [
     "not Cloud Run container startup",
     "no network, auth/App Check validation, order/DB lookup or Stripe API latency included",
     "directory and later payment-target cohorts are separate, not pooled",
     "dependent repeat calls summarized per process",
     "zero blocked activity is the final sample snapshot; OS denial persists for process lifetime",
-    "runtime file hashes identify the measured prototype; test/doc/CI additions change whole-tree identity"
+    "runtime file hashes identify the measured prototype; test/doc/CI additions change whole-tree identity",
+    "author wall times and paired deltas include Node filesystem permission checks and JavaScript filesystem-read wrappers; they are not plain-Node or Production estimates",
+    "external reviewer setup comparisons are separately attributed, not independently raw-verified here, not pooled and not a calibration or rescaling of author observations",
+    "deferred SDK import cost under deployed request-time CPU allocation was not measured",
+    "SDK import failure now occurs on first factory use and follows existing caller error handling; the payment webhook catch returns HTTP 400 with Webhook error",
+    "ordinary vi.mock(stripe) does not intercept createRequire; fresh-Node compiled-build tests cover the real loading boundary"
   ]
 }

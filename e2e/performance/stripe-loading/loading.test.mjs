@@ -6,10 +6,10 @@ import {mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync} from "node:
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
+import {assertLoadingReport} from "./diagnostics.mjs";
 
 const here = realpathSync(fileURLToPath(new URL(".", import.meta.url)));
 const root = realpathSync(path.resolve(here, "../../..")), functionsRoot = path.join(root, "functions");
-const counts = ["network", "dns", "child", "worker", "addon", "secretValue", "filesystem", "output"];
 const expectedChecks = {
   entry: ["stripeAbsentAfterEntry", "selectedExports", "selectedTriggers", "secretDeclarations", "discoveredTargets", "stripeAbsentAfterDiscovery"],
   "missing-undefined": ["stripeAbsentBeforeValidation", "unchangedErrorContract", "stripeAbsentAfterValidation"],
@@ -45,15 +45,7 @@ function runCase(selected) {
     assert.equal(result.stderr.length, 0, "The child must not emit unstructured stderr");
     let report;
     try { report = JSON.parse(result.stdout); } catch { assert.fail("The child must emit one structured report"); }
-    assert.deepEqual(Object.keys(report).sort(), ["schemaVersion", "case", "status", "code", "checks", "guard"].sort());
-    assert.equal(report.schemaVersion, "sodc-stripe-loading-test/v1"); assert.equal(report.case, selected);
-    assert.equal(report.status, "PASS"); assert.equal(report.code, null); assert.equal(result.status, 0);
-    assert.deepEqual(Object.keys(report.guard).sort(), [...counts].sort());
-    for (const name of counts) assert.ok(Number.isSafeInteger(report.guard[name]) && report.guard[name] >= 0 && report.guard[name] < 100);
-    assert.deepEqual(Object.keys(report.checks).sort(), ["guardInstalled", "guardCountsExpected", ...expectedChecks[selected]].sort());
-    assert.ok(Object.values(report.checks).every(value => value === true));
-    if (selected === "guards") assert.ok(Object.values(report.guard).every(value => value > 0));
-    else assert.ok(Object.values(report.guard).every(value => value === 0));
+    assertLoadingReport(selected, expectedChecks[selected], report, result.status);
   } finally { rmSync(temporary, {recursive: true, force: true}); }
 }
 
