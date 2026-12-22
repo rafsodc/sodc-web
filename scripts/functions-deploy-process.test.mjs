@@ -85,6 +85,22 @@ async function captureParentStreamWrites(action) {
   return { result, stdout, stderr };
 }
 
+function expectUnavailableStart(result, childState, code, status = null) {
+  expect(result).toEqual({ status, signal: null, error: code, completion: { code, diagnostics: {
+    schemaVersion: "sodc-functions-process-diagnostics/v1", childState,
+    terminalState: "UNAVAILABLE", witnessState: "UNAVAILABLE", transportCode: code,
+    outputReadFailed: null, stdoutBytesCapped: null, witnessBytesCapped: null, stderrObserved: null } } });
+  expect(result.completion).not.toHaveProperty("terminalSuccess");
+  expect(result.completion).not.toHaveProperty("witness");
+}
+
+function writeCompleteChannels(child, context) {
+  child.stdout.write('{"status":"success","result":{}}');
+  child.stdio[3].write(`${JSON.stringify({schemaVersion: "sodc-functions-deploy-witness/v1", attemptId: context.attemptId,
+    bindingSha256: context.bindingSha256, guardSha256: context.guardSha256, projectId: context.projectId, region: context.region,
+    status: "COMPLETE", reason: null, endpoints: [{id: "getSectionForUser", operation: "update", outcome: "success"}]})}\n`);
+}
+
 describe("guarded Functions child process transport", () => {
   it("runs the required preload/arguments/env/cwd once and returns only strict completion evidence", async () => fixture(async ({ run, root }) => {
     const result = await run("complete");
@@ -158,35 +174,54 @@ describe("guarded Functions child process transport", () => {
     expect(await readFile(path.join(root, "starts.txt"), "utf8")).toBe("1\n");
   }));
   it("sanitizes spawn failure rather than returning its error message or path", async () => fixture(async ({ run, root }) => {
+    const previousCalls = spawn.mock.calls.length;
     const result = await run("complete", { root: path.join(root, "PRIVATE_MISSING_DIRECTORY") });
-    expect(result).toMatchObject({ status: -2, signal: null, error: "functions-process-start-failed", completion: { code: "functions-process-start-failed" } });
+    expectUnavailableStart(result, "START_FAILED", "functions-process-start-failed", -2);
+    expect(spawn).toHaveBeenCalledTimes(previousCalls + 1);
+    await expect(readFile(path.join(root, "starts.txt"))).rejects.toThrow();
     expect(JSON.stringify(result)).not.toContain("PRIVATE_");
-    expect(result.completion.diagnostics.childState).toBe("START_FAILED");
   }));
   it("records a synchronous spawn refusal without a child or raw error", async () => fixture(async ({run, root}) => {
+    const previousCalls = spawn.mock.calls.length;
     const result = await run("complete", {root: 42});
-    expect(result.completion.diagnostics).toMatchObject({childState: "START_FAILED", terminalState: "UNAVAILABLE", witnessState: "UNAVAILABLE"});
+    expectUnavailableStart(result, "START_FAILED", "functions-process-start-failed");
+    expect(spawn).toHaveBeenCalledTimes(previousCalls + 1);
     expect(sanitizeProcessDiagnostics(result.completion.diagnostics)).toEqual(result.completion.diagnostics);
     expect(JSON.stringify(result)).not.toContain("PRIVATE_");
     await expect(readFile(path.join(root, "starts.txt"))).rejects.toThrow();
   }));
-  it("retains both valid channels when a stream read fails without exposing its error", async () => fixture(async ({run, context}) => {
+  it("does not validate channel bytes after an asynchronous start failure", async () => fixture(async ({run, context, root}) => {
     const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
     child.stdio = [null, child.stdout, child.stderr, new PassThrough()];
     spawn.mockImplementationOnce(() => {
       queueMicrotask(() => {
-        child.stdout.write('{"status":"success","result":{}}');
-        child.stdio[3].write(`${JSON.stringify({schemaVersion: "sodc-functions-deploy-witness/v1", attemptId: context.attemptId,
-          bindingSha256: context.bindingSha256, guardSha256: context.guardSha256, projectId: context.projectId, region: context.region,
-          status: "COMPLETE", reason: null, endpoints: [{id: "getSectionForUser", operation: "update", outcome: "success"}]})}\n`);
-        child.stderr.emit("error", new Error("PRIVATE_STREAM_FAILURE"));
-        child.emit("close", 0, null);
+        child.emit("error", new Error("PRIVATE_START_FAILURE"));
+        writeCompleteChannels(child, context);
+        child.emit("close", -2, null);
       });
       return child;
     });
     const captured = await captureParentStreamWrites(() => run("complete"));
+    expectUnavailableStart(captured.result, "START_FAILED", "functions-process-start-failed", -2);
+    await expect(readFile(path.join(root, "starts.txt"))).rejects.toThrow();
+    expect(captured.stdout).toEqual([]); expect(captured.stderr).toEqual([]); expect(JSON.stringify(captured)).not.toContain("PRIVATE_");
+  }));
+  it.each([["stdout", 0], ["stderr", 0], ["witness", 0], ["stdout", 7], ["stderr", 7], ["witness", 7]])(
+    "retains valid channels and read-failure priority for %s error with exit %i", async (stream, status) => fixture(async ({run, context}) => {
+    const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    child.stdio = [null, child.stdout, child.stderr, new PassThrough()];
+    spawn.mockImplementationOnce(() => {
+      queueMicrotask(() => {
+        writeCompleteChannels(child, context);
+        ({stdout: child.stdout, stderr: child.stderr, witness: child.stdio[3]})[stream].emit("error", new Error("PRIVATE_STREAM_FAILURE"));
+        child.emit("close", status, null);
+      });
+      return child;
+    });
+    const captured = await captureParentStreamWrites(() => run("complete"));
+    expect(captured.result).toMatchObject({status, signal: null});
     expect(captured.result.completion).toMatchObject({terminalSuccess: true, witness: {status: "COMPLETE"}, code: "functions-process-output-read-failed",
-      diagnostics: {childState: "EXIT_ZERO", terminalState: "SUCCESS", witnessState: "COMPLETE", outputReadFailed: true,
+      diagnostics: {childState: status === 0 ? "EXIT_ZERO" : "EXIT_NONZERO", terminalState: "SUCCESS", witnessState: "COMPLETE", outputReadFailed: true,
         transportCode: "functions-process-output-read-failed"}});
     expect(captured.stdout).toEqual([]); expect(captured.stderr).toEqual([]); expect(JSON.stringify(captured)).not.toContain("PRIVATE_");
   }));
@@ -226,9 +261,10 @@ describe("guarded Functions child process transport", () => {
     expect(JSON.stringify(result)).not.toContain("PRIVATE_"); expect(await readFile(path.join(root, "finished.txt"), "utf8")).toBe("finished");
   }));
   it("invalid context blocks before starting any child", async () => fixture(async ({ run, context, root }) => {
+    const previousCalls = spawn.mock.calls.length;
     const result = await run("complete", { context: { ...context, privateField: "PRIVATE_CONTEXT_MARKER" } });
-    expect(result).toMatchObject({ status: null, error: "functions-process-context-invalid", completion: { code: "functions-process-context-invalid" } });
-    expect(result.completion.diagnostics).toMatchObject({childState: "NOT_STARTED", terminalState: "UNAVAILABLE", witnessState: "UNAVAILABLE", stdoutBytesCapped: null});
+    expectUnavailableStart(result, "NOT_STARTED", "functions-process-context-invalid");
+    expect(spawn).toHaveBeenCalledTimes(previousCalls);
     await expect(readFile(path.join(root, "starts.txt"))).rejects.toThrow(); expect(JSON.stringify(result)).not.toContain("PRIVATE_");
   }));
 });

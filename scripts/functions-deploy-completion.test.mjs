@@ -77,6 +77,15 @@ describe("Functions CLI completion and full Hosting resume", () => {
     await expect(verifyFunctionsCompletionBeforeHosting(f.root, "dev", {verifyInputs: f.verifyInputs})).resolves.toEqual({status: "PASS", expectedEndpoints: 1, providerWrites: false, liveStateChecked: false});
     expect(f.verifyInputs).toHaveBeenCalledWith(f.root, f.receipt);
   });
+  it.each(["unavailable", "observed"])("allows a current PASS with %s diagnostics without using them as evidence", async kind => {
+    const f = await fixture(), diagnostics = unavailableProcessDiagnostics();
+    if (kind === "observed") Object.assign(diagnostics, {childState: "EXIT_ZERO", terminalState: "SUCCESS", witnessState: "COMPLETE",
+      outputReadFailed: false, stdoutBytesCapped: 32, witnessBytesCapped: 500, stderrObserved: false});
+    await writeCompletion(f.root, "dev", {...f.proof, diagnostics});
+    await expect(verifyFunctionsCompletionBeforeHosting(f.root, "dev", {verifyInputs: f.verifyInputs})).resolves.toEqual({
+      status: "PASS", expectedEndpoints: 1, providerWrites: false, liveStateChecked: false});
+    expect(f.verifyInputs).toHaveBeenCalledWith(f.root, f.receipt);
+  });
   it("does not use success-shaped diagnostics to satisfy missing terminal or witness evidence", async () => {
     const f = await fixture(), diagnostics = {...unavailableProcessDiagnostics(), childState: "EXIT_ZERO", terminalState: "SUCCESS", witnessState: "COMPLETE"};
     expect(() => assertDeploymentCompleted({status: 0, completion: {diagnostics}}, f.context)).toThrow("functions-completion-unconfirmed");

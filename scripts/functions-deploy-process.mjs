@@ -44,14 +44,17 @@ function parseWitness(text, context) {
   catch { return { code: "functions-witness-invalid" }; }
 }
 
+function unavailableStart(code, childState, status = null, signal = null) {
+  return { status, signal, error: code, completion: { code, diagnostics: {
+    ...unavailableProcessDiagnostics(), childState, transportCode: code } } };
+}
+
 /** One child only. Raw CLI output and errors never escape this boundary. */
 export async function runFunctionsDeployment(executable, args, { root, context, contextPath, observerPath = defaultObserver }) {
   let checkedContext;
   try { checkedContext = observer.validateContext(context); }
   catch {
-    return { status: null, signal: null, error: "functions-process-context-invalid",
-      completion: { terminalSuccess: false, code: "functions-process-context-invalid", diagnostics: {
-        ...unavailableProcessDiagnostics("NOT_STARTED"), transportCode: "functions-process-context-invalid" } } };
+    return unavailableStart("functions-process-context-invalid", "NOT_STARTED");
   }
   return new Promise(resolve => {
     const stdout = boundedText(STDOUT_LIMIT), witness = boundedText(WITNESS_LIMIT);
@@ -62,9 +65,7 @@ export async function runFunctionsDeployment(executable, args, { root, context, 
         stdio: ["inherit", "pipe", "pipe", "pipe"],
       });
     } catch {
-      resolve({ status: null, signal: null, error: "functions-process-start-failed",
-        completion: { terminalSuccess: false, code: "functions-process-start-failed", diagnostics: {
-          ...unavailableProcessDiagnostics(), childState: "START_FAILED", transportCode: "functions-process-start-failed" } } });
+      resolve(unavailableStart("functions-process-start-failed", "START_FAILED"));
       return;
     }
     child.on("error", () => { spawnFailed = true; });
@@ -73,18 +74,22 @@ export async function runFunctionsDeployment(executable, args, { root, context, 
     child.stdio[3].on("data", chunk => witness.push(chunk));
     for (const stream of [child.stdout, child.stderr, child.stdio[3]]) stream.on("error", () => { streamFailed = true; });
     child.on("close", (status, signal) => {
+      if (spawnFailed) {
+        resolve(unavailableStart("functions-process-start-failed", "START_FAILED", status, signal));
+        return;
+      }
       const terminalText = stdout.end(), terminal = terminalSuccess(terminalText), proof = parseWitness(witness.end(), checkedContext);
-      const code = spawnFailed ? "functions-process-start-failed" : stdout.overflow ? "functions-process-stdout-overflow" :
+      const code = stdout.overflow ? "functions-process-stdout-overflow" :
         witness.overflow ? "functions-process-witness-overflow" : streamFailed ? "functions-process-output-read-failed" :
           status !== 0 || signal !== null ? "functions-process-exit-failed" : !terminal ? "functions-terminal-result-invalid" : proof.code;
       const witnessState = proof.witness?.status ?? ({"functions-process-witness-overflow": "OVERFLOW", "functions-witness-missing": "MISSING",
         "functions-witness-framing-invalid": "FRAMING_INVALID", "functions-witness-invalid": "INVALID"})[proof.code];
       const diagnostics = {schemaVersion: PROCESS_DIAGNOSTICS_SCHEMA,
-        childState: spawnFailed ? "START_FAILED" : signal !== null ? "SIGNALED" : status === 0 ? "EXIT_ZERO" : Number.isInteger(status) ? "EXIT_NONZERO" : "UNAVAILABLE",
+        childState: signal !== null ? "SIGNALED" : status === 0 ? "EXIT_ZERO" : Number.isInteger(status) ? "EXIT_NONZERO" : "UNAVAILABLE",
         terminalState: stdout.overflow ? "OVERFLOW" : terminal ? "SUCCESS" : terminalText === "" ? "MISSING" : "INVALID",
         witnessState, transportCode: code, outputReadFailed: streamFailed,
         stdoutBytesCapped: stdout.bytesCapped, witnessBytesCapped: witness.bytesCapped, stderrObserved};
-      resolve({ status, signal, ...(spawnFailed ? { error: "functions-process-start-failed" } : {}),
+      resolve({ status, signal,
         completion: { terminalSuccess: terminal, ...(proof.witness ? { witness: proof.witness } : {}), code, diagnostics } });
     });
   });

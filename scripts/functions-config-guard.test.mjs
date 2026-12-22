@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  GUARD_SCHEMA, REVIEW_SCHEMA, applicationEnvironment, assertScheduledTarget, assertSecretMetadata, assertSupportedManifest,
+  GUARD_SCHEMA, REVIEW_SCHEMA, GuardError, applicationEnvironment, assertScheduledTarget, assertSecretMetadata, assertSupportedManifest,
   bytesDigest, configurationProposal, digest, environmentDelta, environmentProjection, evaluateConfiguration, verifyGuardReceipt,
 } from "./functions-config-guard-lib.mjs";
 import { collectAssessment, guardPath, loadPinnedCli, metadataProvider, runFunctionsConfigGuard, verifyCreatedEndpointContracts } from "./functions-config-guard.mjs";
@@ -969,6 +969,25 @@ describe("guarded direct Functions mutation boundary", () => {
     expect(proof).toMatchObject({status: "UNCONFIRMED", diagnostics: unavailableProcessDiagnostics()});
     expect(proof).not.toHaveProperty("terminalSuccess"); expect(bytes).not.toContain("PRIVATE_");
     expect(f.dependencies.execute).toHaveBeenCalledOnce();
+  });
+  it("preserves the original deployment error when recording the failure also fails", async () => {
+    const f = await readyRunner(), directory = path.join(f.root, ".firebase/functions-deployment-completion"), retained = `${directory}-retained`;
+    await mkdir(directory, {recursive: true});
+    await writeFile(path.join(directory, "dev.json"), JSON.stringify({status: "PASS", oldAttempt: true}));
+    const original = new GuardError("functions-command-failed"); let configPath;
+    f.dependencies.execute.mockImplementation(async (_binary, args) => {
+      configPath = args[args.indexOf("--config") + 1];
+      // Keep the already-written IN_PROGRESS evidence, then make mkdir fail
+      // deterministically; permissions alone are unreliable for privileged users.
+      await rename(directory, retained);
+      await writeFile(directory, "block synthetic failure-record directory");
+      throw original;
+    });
+    await expect(deployGuardedFunctions(f.root, "dev", f.dependencies)).rejects.toBe(original);
+    const proof = JSON.parse(await readFile(path.join(retained, "dev.json"), "utf8"));
+    expect(proof.status).toBe("IN_PROGRESS"); expect(proof).not.toHaveProperty("oldAttempt");
+    expect(f.dependencies.execute).toHaveBeenCalledOnce();
+    await expect(readFile(configPath)).rejects.toThrow();
   });
   it("records that dispatch was not started when the last local fence blocks", async () => {
     const f = await readyRunner(), guard = f.dependencies.guard;
