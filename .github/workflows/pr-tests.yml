@@ -45,6 +45,9 @@ jobs:
       - name: Run functions build
         run: node .github/scripts/fail-on-warning-output.mjs -- npm --prefix functions run build
 
+      - name: Test compiled Stripe loading boundaries
+        run: node .github/scripts/fail-on-warning-output.mjs -- node --test e2e/performance/stripe-loading/*.test.mjs
+
   frontend-tests:
     name: Frontend full test suite
     runs-on: ubuntu-latest
