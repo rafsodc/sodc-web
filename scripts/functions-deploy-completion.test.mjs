@@ -3,7 +3,8 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { COMPLETION_SCHEMA, assertDeploymentCompleted, completionPath, verifyCompletionInputs, verifyFunctionsCompletionBeforeHosting, writeCompletion } from "./functions-deploy-completion.mjs";
+import { COMPLETION_SCHEMA, assertDeploymentCompleted, completionObservation, completionPath, verifyCompletionInputs, verifyFunctionsCompletionBeforeHosting, writeCompletion } from "./functions-deploy-completion.mjs";
+import { unavailableProcessDiagnostics } from "./functions-deploy-diagnostics.mjs";
 import { bytesDigest, digest } from "./functions-config-guard-lib.mjs";
 import { hashDirectory, reviewedSourceFingerprint } from "./functions-config-guard.mjs";
 import { applyFromStage, createDeploymentPlan, runDeploymentPlan } from "./deploy-environment-lib.mjs";
@@ -31,6 +32,28 @@ async function fixture() {
 }
 
 describe("Functions CLI completion and full Hosting resume", () => {
+  it.each([undefined, {status: 0}, {completion: {terminalSuccess: "PRIVATE_NOT_A_BOOLEAN"}}])("does not invent a terminal result when an adapter supplies none", async result => {
+    const f = await fixture(), observation = completionObservation(result, f.context);
+    expect(observation).toEqual({diagnostics: unavailableProcessDiagnostics()});
+    expect(observation).not.toHaveProperty("terminalSuccess");
+  });
+  it.each([undefined, {}, {status: "COMPLETE"}])("retains terminal success independently of invalid witness %j", async witness => {
+    const f = await fixture(), result = {status: 0, completion: {terminalSuccess: true, code: "functions-witness-invalid", witness}};
+    expect(completionObservation(result, f.context)).toEqual({terminalSuccess: true, diagnostics: unavailableProcessDiagnostics()});
+    expect(() => assertDeploymentCompleted(result, f.context)).toThrow("functions-completion-unconfirmed");
+  });
+  it("retains validated witness evidence independently of a failed terminal result and nonzero exit", async () => {
+    const f = await fixture(), result = {status: 7, completion: {terminalSuccess: false, witness: f.witness, code: "functions-process-exit-failed"}};
+    expect(completionObservation(result, f.context)).toEqual({terminalSuccess: false, witness: f.witness, diagnostics: unavailableProcessDiagnostics()});
+    expect(() => assertDeploymentCompleted(result, f.context)).toThrow("functions-command-failed");
+  });
+  it("retains only validated diagnostics, never arbitrary transport details", async () => {
+    const f = await fixture(), diagnostics = {...unavailableProcessDiagnostics(), rawError: "PRIVATE_TRANSPORT_MARKER"};
+    const observed = completionObservation({status: 0, completion: {terminalSuccess: true, diagnostics},
+      error: "PRIVATE_ERROR_MARKER", signal: "PRIVATE_SIGNAL_MARKER", stdout: "PRIVATE_STDOUT_MARKER"}, f.context);
+    expect(observed).toEqual({terminalSuccess: true, diagnostics: unavailableProcessDiagnostics()});
+    expect(JSON.stringify(observed)).not.toContain("PRIVATE_");
+  });
   it("requires process exit, complete witness and terminal success independently", async () => {
     const f = await fixture(), result = {status: 0, completion: {witness: f.witness, terminalSuccess: true, code: null}};
     expect(assertDeploymentCompleted(result, f.context)).toBe(f.witness);
@@ -53,6 +76,16 @@ describe("Functions CLI completion and full Hosting resume", () => {
     const f = await fixture(); await writeCompletion(f.root, "dev", f.proof);
     await expect(verifyFunctionsCompletionBeforeHosting(f.root, "dev", {verifyInputs: f.verifyInputs})).resolves.toEqual({status: "PASS", expectedEndpoints: 1, providerWrites: false, liveStateChecked: false});
     expect(f.verifyInputs).toHaveBeenCalledWith(f.root, f.receipt);
+  });
+  it("does not use success-shaped diagnostics to satisfy missing terminal or witness evidence", async () => {
+    const f = await fixture(), diagnostics = {...unavailableProcessDiagnostics(), childState: "EXIT_ZERO", terminalState: "SUCCESS", witnessState: "COMPLETE"};
+    expect(() => assertDeploymentCompleted({status: 0, completion: {diagnostics}}, f.context)).toThrow("functions-completion-unconfirmed");
+    for (const missing of ["terminalSuccess", "witness"]) {
+      const proof = {...f.proof, diagnostics}; delete proof[missing];
+      await writeCompletion(f.root, "dev", proof);
+      await expect(verifyFunctionsCompletionBeforeHosting(f.root, "dev", {verifyInputs: f.verifyInputs})).rejects.toThrow("functions-completion-unconfirmed");
+    }
+    expect(f.verifyInputs).not.toHaveBeenCalled();
   });
   it.each(["IN_PROGRESS", "PARTIAL", "UNCONFIRMED", "BLOCKED"])("replaces a previous PASS with %s before another dispatch", async status => {
     const f = await fixture(); await writeCompletion(f.root, "dev", f.proof);

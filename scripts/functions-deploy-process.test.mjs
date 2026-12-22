@@ -2,7 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { spawn } from "node:child_process";
 import { runFunctionsDeployment } from "./functions-deploy-process.mjs";
+import { STDOUT_LIMIT, WITNESS_LIMIT, sanitizeProcessDiagnostics } from "./functions-deploy-diagnostics.mjs";
+
+vi.mock("node:child_process", async importOriginal => {
+  const original = await importOriginal();
+  return {...original, spawn: vi.fn(original.spawn)};
+});
 
 async function fixture(action) {
   const root = await mkdtemp(path.join(tmpdir(), "functions-process-test-"));
@@ -46,6 +55,10 @@ else if(mode==='complete-private-stderr'){fs.writeSync(2,'PRIVATE_VALID_STDERR_M
 else if(mode==='stdout-overflow'){fs.writeSync(1,Buffer.alloc(1024*1024+1,32));complete();}
 else if(mode==='witness-overflow'){fs.writeSync(3,Buffer.alloc(512*1024+1,32));complete();}
 else if(mode==='stderr-large'){fs.writeSync(2,Buffer.alloc(3*1024*1024,120));fs.writeSync(2,'PRIVATE_STDERR_🚀_MARKER');complete();}
+else if(mode==='both-invalid'){fs.writeSync(1,'PRIVATE_TERMINAL_MARKER');fs.writeSync(3,'PRIVATE_WITNESS_MARKER\\n');process.exitCode=7;}
+else if(mode==='both-overflow'){fs.writeSync(1,Buffer.alloc(3*1024*1024,32));fs.writeSync(3,Buffer.alloc(2*1024*1024,32));}
+else if(mode==='stdout-exact'){fs.writeSync(1,' '.repeat(1024*1024-Buffer.byteLength(terminal)));complete();}
+else if(mode==='witness-exact'){const proof=witnessText();fs.writeSync(3,proof+' '.repeat(512*1024-Buffer.byteLength(proof)-1)+'\\n');fs.writeSync(1,terminal);}
 else throw Error('unlisted test mode');
 fs.writeFileSync(path.join(process.cwd(),'finished.txt'),'finished');
 `);
@@ -89,6 +102,41 @@ describe("guarded Functions child process transport", () => {
     expect((await run("split")).completion).toMatchObject({ terminalSuccess: true, code: null, witness: { status: "COMPLETE" } });
   }));
   it.each([
+    ["complete", "EXIT_ZERO", "SUCCESS", "COMPLETE", null],
+    ["no-witness", "EXIT_ZERO", "SUCCESS", "MISSING", "functions-witness-missing"],
+    ["no-terminal", "EXIT_ZERO", "MISSING", "COMPLETE", "functions-terminal-result-invalid"],
+    ["no-output", "EXIT_ZERO", "MISSING", "MISSING", "functions-terminal-result-invalid"],
+    ["duplicate-witness", "EXIT_ZERO", "SUCCESS", "FRAMING_INVALID", "functions-witness-framing-invalid"],
+    ["malformed-witness", "EXIT_ZERO", "SUCCESS", "INVALID", "functions-witness-invalid"],
+    ["terminal-error", "EXIT_ZERO", "INVALID", "COMPLETE", "functions-terminal-result-invalid"],
+    ["nonzero", "EXIT_NONZERO", "SUCCESS", "COMPLETE", "functions-process-exit-failed"],
+    ["signal", "SIGNALED", "MISSING", "COMPLETE", "functions-process-exit-failed"],
+    ["both-invalid", "EXIT_NONZERO", "INVALID", "INVALID", "functions-process-exit-failed"],
+    ["partial", "EXIT_ZERO", "SUCCESS", "PARTIAL", null],
+    ["rejected", "EXIT_ZERO", "SUCCESS", "REJECTED", null],
+  ])("keeps the independent channel observations for %s", async (mode, childState, terminalState, witnessState, transportCode) => fixture(async ({run}) => {
+    const {completion} = await run(mode), diagnostics = completion.diagnostics;
+    expect(diagnostics).toMatchObject({childState, terminalState, witnessState, transportCode, outputReadFailed: false});
+    expect(sanitizeProcessDiagnostics(diagnostics)).toEqual(diagnostics);
+    expect(completion.code).toBe(transportCode);
+    if (terminalState === "MISSING") expect(diagnostics.stdoutBytesCapped).toBe(0);
+    else expect(diagnostics.stdoutBytesCapped).toBeGreaterThan(0);
+    if (witnessState === "MISSING") expect(diagnostics.witnessBytesCapped).toBe(0);
+    else expect(diagnostics.witnessBytesCapped).toBeGreaterThan(0);
+  }));
+  it("retains simultaneous overflows with saturated counts while draining both pipes", async () => fixture(async ({run, root}) => {
+    const {completion} = await run("both-overflow");
+    expect(completion.diagnostics).toMatchObject({terminalState: "OVERFLOW", witnessState: "OVERFLOW",
+      stdoutBytesCapped: STDOUT_LIMIT + 1, witnessBytesCapped: WITNESS_LIMIT + 1, transportCode: "functions-process-stdout-overflow"});
+    expect(await readFile(path.join(root, "finished.txt"), "utf8")).toBe("finished");
+    expect(await readFile(path.join(root, "starts.txt"), "utf8")).toBe("1\n");
+  }));
+  it.each([["stdout-exact", "stdoutBytesCapped", STDOUT_LIMIT], ["witness-exact", "witnessBytesCapped", WITNESS_LIMIT]])("accepts exactly the %s byte limit", async (mode, field, limit) => fixture(async ({run}) => {
+    const {completion} = await run(mode);
+    expect(completion).toMatchObject({terminalSuccess: true, code: null, witness: {status: "COMPLETE"}, diagnostics: {
+      terminalState: "SUCCESS", witnessState: "COMPLETE", [field]: limit}});
+  }));
+  it.each([
     ["no-witness", "functions-witness-missing"], ["no-terminal", "functions-terminal-result-invalid"], ["no-output", "functions-terminal-result-invalid"],
     ["duplicate-witness", "functions-witness-framing-invalid"], ["truncated-witness", "functions-witness-framing-invalid"],
     ["malformed-witness", "functions-witness-invalid"], ["wrong-binding", "functions-witness-invalid"], ["private-extra-witness", "functions-witness-invalid"],
@@ -113,6 +161,34 @@ describe("guarded Functions child process transport", () => {
     const result = await run("complete", { root: path.join(root, "PRIVATE_MISSING_DIRECTORY") });
     expect(result).toMatchObject({ status: -2, signal: null, error: "functions-process-start-failed", completion: { code: "functions-process-start-failed" } });
     expect(JSON.stringify(result)).not.toContain("PRIVATE_");
+    expect(result.completion.diagnostics.childState).toBe("START_FAILED");
+  }));
+  it("records a synchronous spawn refusal without a child or raw error", async () => fixture(async ({run, root}) => {
+    const result = await run("complete", {root: 42});
+    expect(result.completion.diagnostics).toMatchObject({childState: "START_FAILED", terminalState: "UNAVAILABLE", witnessState: "UNAVAILABLE"});
+    expect(sanitizeProcessDiagnostics(result.completion.diagnostics)).toEqual(result.completion.diagnostics);
+    expect(JSON.stringify(result)).not.toContain("PRIVATE_");
+    await expect(readFile(path.join(root, "starts.txt"))).rejects.toThrow();
+  }));
+  it("retains both valid channels when a stream read fails without exposing its error", async () => fixture(async ({run, context}) => {
+    const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    child.stdio = [null, child.stdout, child.stderr, new PassThrough()];
+    spawn.mockImplementationOnce(() => {
+      queueMicrotask(() => {
+        child.stdout.write('{"status":"success","result":{}}');
+        child.stdio[3].write(`${JSON.stringify({schemaVersion: "sodc-functions-deploy-witness/v1", attemptId: context.attemptId,
+          bindingSha256: context.bindingSha256, guardSha256: context.guardSha256, projectId: context.projectId, region: context.region,
+          status: "COMPLETE", reason: null, endpoints: [{id: "getSectionForUser", operation: "update", outcome: "success"}]})}\n`);
+        child.stderr.emit("error", new Error("PRIVATE_STREAM_FAILURE"));
+        child.emit("close", 0, null);
+      });
+      return child;
+    });
+    const captured = await captureParentStreamWrites(() => run("complete"));
+    expect(captured.result.completion).toMatchObject({terminalSuccess: true, witness: {status: "COMPLETE"}, code: "functions-process-output-read-failed",
+      diagnostics: {childState: "EXIT_ZERO", terminalState: "SUCCESS", witnessState: "COMPLETE", outputReadFailed: true,
+        transportCode: "functions-process-output-read-failed"}});
+    expect(captured.stdout).toEqual([]); expect(captured.stderr).toEqual([]); expect(JSON.stringify(captured)).not.toContain("PRIVATE_");
   }));
   it("a private runtime error never reaches returned metadata or parent console", async () => fixture(async ({ run }) => {
     const log = vi.spyOn(console, "log"), error = vi.spyOn(console, "error");
@@ -125,6 +201,7 @@ describe("guarded Functions child process transport", () => {
   it("does not forward valid CLI stdout or private stderr to parent streams", async () => fixture(async ({ run }) => {
     const captured = await captureParentStreamWrites(() => run("complete-private-stderr"));
     expect(captured.result).toMatchObject({ status: 0, completion: { terminalSuccess: true, code: null, witness: { status: "COMPLETE" } } });
+    expect(captured.result.completion.diagnostics.stderrObserved).toBe(true);
     expect(captured.stdout).toEqual([]); expect(captured.stderr).toEqual([]);
     expect(JSON.stringify(captured)).not.toContain("PRIVATE_");
   }));
@@ -145,11 +222,13 @@ describe("guarded Functions child process transport", () => {
   it("drains large stderr without retaining it or deadlocking", async () => fixture(async ({ run, root }) => {
     const result = await run("stderr-large");
     expect(result).toMatchObject({ status: 0, completion: { code: null, witness: { status: "COMPLETE" } } });
+    expect(result.completion.diagnostics.stderrObserved).toBe(true);
     expect(JSON.stringify(result)).not.toContain("PRIVATE_"); expect(await readFile(path.join(root, "finished.txt"), "utf8")).toBe("finished");
   }));
   it("invalid context blocks before starting any child", async () => fixture(async ({ run, context, root }) => {
     const result = await run("complete", { context: { ...context, privateField: "PRIVATE_CONTEXT_MARKER" } });
     expect(result).toMatchObject({ status: null, error: "functions-process-context-invalid", completion: { code: "functions-process-context-invalid" } });
+    expect(result.completion.diagnostics).toMatchObject({childState: "NOT_STARTED", terminalState: "UNAVAILABLE", witnessState: "UNAVAILABLE", stdoutBytesCapped: null});
     await expect(readFile(path.join(root, "starts.txt"))).rejects.toThrow(); expect(JSON.stringify(result)).not.toContain("PRIVATE_");
   }));
 });

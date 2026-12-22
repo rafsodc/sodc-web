@@ -7,6 +7,7 @@ import observer from "./functions-deploy-observer-lib.cjs";
 import { hashDirectory, loadPinnedCli, reviewedSourceFingerprint } from "./functions-config-guard.mjs";
 import { GUARD_SCHEMA, GuardError, bytesDigest, digest, requireGuard, verifyGuardReceipt } from "./functions-config-guard-lib.mjs";
 import { DEPLOYMENT_ENVIRONMENTS } from "./deploy-environment-lib.mjs";
+import { sanitizeProcessDiagnostics, unavailableProcessDiagnostics } from "./functions-deploy-diagnostics.mjs";
 
 export const COMPLETION_SCHEMA = "sodc-functions-deployment-completion/v1";
 export function completionPath(root, environment) {
@@ -57,8 +58,13 @@ export function assertDeploymentCompleted(result, context) {
 }
 
 export function completionObservation(result, context) {
-  try { return {terminalSuccess: result?.completion?.terminalSuccess === true, witness: observer.validateWitness(result?.completion?.witness, context)}; }
-  catch { return {terminalSuccess: false}; }
+  const observation = { diagnostics: sanitizeProcessDiagnostics(result?.completion?.diagnostics) ?? unavailableProcessDiagnostics() };
+  if (typeof result?.completion?.terminalSuccess === "boolean") observation.terminalSuccess = result.completion.terminalSuccess;
+  // Each channel is observed independently. Invalid witness evidence must not
+  // overwrite what the terminal parser actually saw, nor become a PASS.
+  try { observation.witness = observer.validateWitness(result?.completion?.witness, context); }
+  catch { /* The process diagnostics retain the fixed witness rejection category. */ }
+  return observation;
 }
 
 /** Local artifact fence only; this is not a fresh cloud-state or preservation audit. */
