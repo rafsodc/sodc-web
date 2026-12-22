@@ -48,6 +48,26 @@ function validReport() {
     guard: {network: 0, dns: 0, child: 0, worker: 0, addon: 0, secretValue: 0, filesystem: 0, output: 0}};
 }
 
+test("a PASS report cannot override a nonzero child exit", () => {
+  const report = validReport();
+  assertLoadingReport("entry", ["stripeAbsent"], report, 0);
+  assert.throws(() => assertLoadingReport("entry", ["stripeAbsent"], report, 1), {
+    code: "ERR_ASSERTION", message: /; requirement=exit-status$/,
+  });
+});
+
+test("guard counters must be numbers even when numeric strings satisfy positivity", () => {
+  const report = validReport();
+  report.case = "guards";
+  report.checks = {guardInstalled: true, fileBlocked: true, guardCountsExpected: true};
+  for (const name of Object.keys(report.guard)) report.guard[name] = 1;
+  assertLoadingReport("guards", ["fileBlocked"], report, 0);
+  report.guard.network = "1";
+  assert.throws(() => assertLoadingReport("guards", ["fileBlocked"], report, 0), {
+    code: "ERR_ASSERTION", message: /; requirement=guard-counts$/,
+  });
+});
+
 test("real report assertions retain strict validation without printing untrusted values", () => {
   const marker = "PRIVATE_CHILD_CONTENT";
   assertLoadingReport("entry", ["stripeAbsent"], validReport(), 0);

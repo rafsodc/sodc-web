@@ -634,8 +634,11 @@
     "contents": "full timing records, module vectors, manifest, guards, policies, negative controls, source/build hashes and logs"
   },
   "externalReviewComparison": {
-    "provenance": "Reported in the external PR #766 review; not author-reproduced, with raw samples and harness not independently verified here.",
-    "reportedFreshPairs": 20,
+    "provenance": "Reported in the external PR #766 review; not author-reproduced. The reviewer retained only medians, so underlying raw samples cannot be checked later; the separate harness was not independently verified here.",
+    "reportedFreshPairsPerSetup": 20,
+    "reportedSetups": 3,
+    "reportedTotalFreshPairs": 60,
+    "rawSamplesRetained": false,
     "sameHarnessAsAuthor": false,
     "optionsRequestsBeforeFactory": 0,
     "direction": "candidate minus baseline",

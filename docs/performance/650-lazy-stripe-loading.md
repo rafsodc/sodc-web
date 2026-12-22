@@ -57,10 +57,12 @@ payment-side initialization cost in this instrumented setup only.
 
 ### Guard-overhead sensitivity
 
-The external #766 review provided a separate comparison using 20 fresh pairs
-without the author's six-OPTIONS sequence. These are reviewer-reported results,
-not author-reproduced observations; their raw samples and harness were not
-independently verified here and are not pooled with the 120 author samples.
+The external #766 review provided a separate comparison using 20 fresh pairs per
+setup across the three setups below (60 pairs total), without the author's
+six-OPTIONS sequence. These are reviewer-reported results, not author-reproduced
+observations. The reviewer retained only medians, so the underlying raw samples
+cannot be checked later. The separate harness was not independently verified
+here, and these figures are not pooled with the 120 author samples.
 
 | Reviewer-provided setup | Paired entry delta | Paired first-factory delta |
 |---|---:|---:|
