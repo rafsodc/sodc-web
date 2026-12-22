@@ -178,6 +178,43 @@ attempt remains non-PASS. Records are in
 `.firebase/functions-deployment-completion/<env>.json`, separate from guard and
 preflight receipts; they are evidence, not authorization to retry a release.
 
+New finalized completion records also contain `diagnostics` with schema
+`sodc-functions-process-diagnostics/v1`. It records the child outcome, terminal
+JSON classification and witness classification independently. For example,
+`terminalState: "SUCCESS"` with `witnessState: "MISSING"` remains `UNCONFIRMED`;
+a nonzero exit can retain both a successful terminal result and a valid witness.
+`transportCode` is a fixed reason code with the same first-failure priority as
+the command result. The independent states retain simultaneous failures that
+this one code cannot describe. A stream-read failure is recorded separately.
+It does not identify the failed stream; channel classifications describe the
+bytes received, which may be incomplete when this flag is true. `MISSING` means
+no bytes were received, without establishing why.
+
+The only output-volume observations are stdout and witness byte counts capped
+at their limits plus one (1,048,577 and 524,289), and whether any stderr was
+observed. Counts at the cap mean overflow, not the complete output size. These
+fields contain no output excerpts, raw errors, signals, arguments, paths or
+output hashes. Stderr is drained without retaining its contents. The runner
+validates the diagnostic schema before recording it; invalid or unavailable
+diagnostics become `UNAVAILABLE` with unknown counts/flags set to `null`.
+If the final local check blocks before execution, the child is `NOT_STARTED`.
+If execution throws without a result, its child outcome is `UNAVAILABLE`, since
+the runner cannot infer whether a child ran or any provider request occurred.
+Invalid context and synchronous or asynchronous start failures also leave channel
+observations unavailable with null counts/flags. They omit `terminalSuccess` and
+witness evidence entirely, since no child terminal result was parsed.
+
+Diagnostics describe the child transport, not the overall release. Successful
+child evidence may coexist with `UNCONFIRMED` when a later creation check or
+frozen-input check fails. No diagnostic field can replace the validated witness,
+terminal result, clean exit or postchecks required for `PASS`. Older records
+without diagnostics keep their existing meaning and remain supported. In older
+failure records, `terminalSuccess: false` may have resulted from witness
+validation failing; it cannot establish what the terminal parser saw. Retain
+those historical records unchanged. These observations do not identify the
+cause of the earlier unconfirmed attempts or authorize a retry.
+A runner killed before finalization can leave `IN_PROGRESS` without diagnostics.
+
 Full-stack Hosting publication, including `--from hosting`, requires a matching
 PASS for the exact saved guard, source, build, CLI and SDK identity. It rechecks
 local inputs and the completion record after waits. A changed guard or a later

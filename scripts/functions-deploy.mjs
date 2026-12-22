@@ -9,6 +9,7 @@ import { loadPinnedCli, runFunctionsConfigGuard, verifyCreatedEndpointContracts 
 import { GUARD_SCHEMA, GuardError, bytesDigest, requireGuard } from "./functions-config-guard-lib.mjs";
 import { assertDeploymentCompleted, completionObservation, COMPLETION_SCHEMA, deploymentContext, writeCompletion } from "./functions-deploy-completion.mjs";
 import { runFunctionsDeployment } from "./functions-deploy-process.mjs";
+import { unavailableProcessDiagnostics } from "./functions-deploy-diagnostics.mjs";
 
 /** Hosting resumption must prove any reviewed creation actually completed, even
  * when the Functions command was skipped or its previous post-check failed. */
@@ -96,7 +97,7 @@ export async function deployGuardedFunctions(root, environment, { guard = runFun
     }
     await receipt.assertUnchanged();
     await writeCompletion(root, environment, {schemaVersion: COMPLETION_SCHEMA, status: "PASS", environment, context, startedAt,
-      completedAt: new Date().toISOString(), terminalSuccess: true, witness});
+      completedAt: new Date().toISOString(), terminalSuccess: true, witness, diagnostics: observation.diagnostics});
     return result;
   } catch (error) {
     if (context) {
@@ -104,8 +105,9 @@ export async function deployGuardedFunctions(root, environment, { guard = runFun
       // previously written IN_PROGRESS already prevents reuse of an old PASS.
       const status = error instanceof GuardError && error.code === "functions-deployment-partial" ? "PARTIAL"
         : dispatched ? "UNCONFIRMED" : "BLOCKED";
+      const recordedObservation = observation ?? { diagnostics: unavailableProcessDiagnostics(dispatched ? "UNAVAILABLE" : "NOT_STARTED") };
       try { await writeCompletion(root, environment, {schemaVersion: COMPLETION_SCHEMA, status, environment, context, startedAt,
-        completedAt: new Date().toISOString(), ...observation}); } catch { /* Leave the non-PASS attempt in place. */ }
+        completedAt: new Date().toISOString(), ...recordedObservation}); } catch { /* Leave the non-PASS attempt in place. */ }
     }
     if (error instanceof GuardError) throw error;
     throw new GuardError("guarded-functions-command-failed");

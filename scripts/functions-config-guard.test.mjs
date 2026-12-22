@@ -1,18 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  GUARD_SCHEMA, REVIEW_SCHEMA, applicationEnvironment, assertScheduledTarget, assertSecretMetadata, assertSupportedManifest,
+  GUARD_SCHEMA, REVIEW_SCHEMA, GuardError, applicationEnvironment, assertScheduledTarget, assertSecretMetadata, assertSupportedManifest,
   bytesDigest, configurationProposal, digest, environmentDelta, environmentProjection, evaluateConfiguration, verifyGuardReceipt,
 } from "./functions-config-guard-lib.mjs";
 import { collectAssessment, guardPath, loadPinnedCli, metadataProvider, runFunctionsConfigGuard, verifyCreatedEndpointContracts } from "./functions-config-guard.mjs";
 import { applyFromStage, createDeploymentPlan, runDeploymentPlan } from "./deploy-environment-lib.mjs";
 import { deployGuardedFunctions } from "./functions-deploy.mjs";
+import { unavailableProcessDiagnostics } from "./functions-deploy-diagnostics.mjs";
 
 function completedExecution(context) {
-  return {status: 0, completion: {terminalSuccess: true, code: null, witness: {
+  return {status: 0, completion: {terminalSuccess: true, code: null,
+    diagnostics: {...unavailableProcessDiagnostics(), childState: "EXIT_ZERO", terminalState: "SUCCESS", witnessState: "COMPLETE",
+      outputReadFailed: false, stdoutBytesCapped: 32, witnessBytesCapped: 500, stderrObserved: false}, witness: {
     schemaVersion: "sodc-functions-deploy-witness/v1", attemptId: context.attemptId, bindingSha256: context.bindingSha256,
     guardSha256: context.guardSha256, projectId: context.projectId, region: context.region, status: "COMPLETE", reason: null,
     endpoints: context.endpoints.map(({id, kind}) => ({id, operation: kind === "create" ? "create" : "update", outcome: "success"})),
@@ -879,7 +882,8 @@ describe("guarded direct Functions mutation boundary", () => {
     await deployGuardedFunctions(f.root, "dev", f.dependencies);
     expect(f.dependencies.execute).toHaveBeenCalledTimes(1); expect(f.dependencies.verifyPreflight).toHaveBeenCalledTimes(1);
     expect(f.dependencies.verifyCreations).not.toHaveBeenCalled();
-    expect(JSON.parse(await readFile(completionFile, "utf8")).status).toBe("PASS");
+    expect(JSON.parse(await readFile(completionFile, "utf8"))).toMatchObject({status: "PASS", diagnostics: {
+      childState: "EXIT_ZERO", terminalState: "SUCCESS", witnessState: "COMPLETE", transportCode: null}});
     await expect(readFile(path.join(externalDirectory, "firebase.json"))).rejects.toThrow();
   });
   it("preserves via an actually empty configDir without deleting the tracked or ignored inputs", async () => {
@@ -944,11 +948,64 @@ describe("guarded direct Functions mutation boundary", () => {
     expect(f.dependencies.execute).toHaveBeenCalledOnce();
     expect(JSON.parse(await readFile(file, "utf8")).status).toBe("UNCONFIRMED");
   });
+  it("records successful terminal JSON with a missing witness without accepting or retrying the deployment", async () => {
+    const f = await readyRunner(), file = path.join(f.root, ".firebase/functions-deployment-completion/dev.json");
+    f.dependencies.execute.mockImplementation(async (_binary, _args, {context}) => {
+      const result = completedExecution(context); delete result.completion.witness;
+      result.completion.code = "functions-witness-missing";
+      Object.assign(result.completion.diagnostics, {witnessState: "MISSING", witnessBytesCapped: 0, transportCode: "functions-witness-missing"});
+      return result;
+    });
+    await expect(deployGuardedFunctions(f.root, "dev", f.dependencies)).rejects.toThrow("functions-completion-unconfirmed");
+    const proof = JSON.parse(await readFile(file, "utf8"));
+    expect(proof).toMatchObject({status: "UNCONFIRMED", terminalSuccess: true, diagnostics: {
+      childState: "EXIT_ZERO", terminalState: "SUCCESS", witnessState: "MISSING", transportCode: "functions-witness-missing"}});
+    expect(proof).not.toHaveProperty("witness"); expect(f.dependencies.execute).toHaveBeenCalledOnce();
+  });
+  it("records unavailable diagnostics on an execute rejection without retaining its error or retrying", async () => {
+    const f = await readyRunner(); f.dependencies.execute.mockRejectedValue(new Error("PRIVATE_EXECUTE_FAILURE"));
+    await expect(deployGuardedFunctions(f.root, "dev", f.dependencies)).rejects.toThrow("guarded-functions-command-failed");
+    const bytes = await readFile(path.join(f.root, ".firebase/functions-deployment-completion/dev.json"), "utf8"), proof = JSON.parse(bytes);
+    expect(proof).toMatchObject({status: "UNCONFIRMED", diagnostics: unavailableProcessDiagnostics()});
+    expect(proof).not.toHaveProperty("terminalSuccess"); expect(bytes).not.toContain("PRIVATE_");
+    expect(f.dependencies.execute).toHaveBeenCalledOnce();
+  });
+  it("preserves the original deployment error when recording the failure also fails", async () => {
+    const f = await readyRunner(), directory = path.join(f.root, ".firebase/functions-deployment-completion"), retained = `${directory}-retained`;
+    await mkdir(directory, {recursive: true});
+    await writeFile(path.join(directory, "dev.json"), JSON.stringify({status: "PASS", oldAttempt: true}));
+    const original = new GuardError("functions-command-failed"); let configPath;
+    f.dependencies.execute.mockImplementation(async (_binary, args) => {
+      configPath = args[args.indexOf("--config") + 1];
+      // Keep the already-written IN_PROGRESS evidence, then make mkdir fail
+      // deterministically; permissions alone are unreliable for privileged users.
+      await rename(directory, retained);
+      await writeFile(directory, "block synthetic failure-record directory");
+      throw original;
+    });
+    await expect(deployGuardedFunctions(f.root, "dev", f.dependencies)).rejects.toBe(original);
+    const proof = JSON.parse(await readFile(path.join(retained, "dev.json"), "utf8"));
+    expect(proof.status).toBe("IN_PROGRESS"); expect(proof).not.toHaveProperty("oldAttempt");
+    expect(f.dependencies.execute).toHaveBeenCalledOnce();
+    await expect(readFile(configPath)).rejects.toThrow();
+  });
+  it("records that dispatch was not started when the last local fence blocks", async () => {
+    const f = await readyRunner(), guard = f.dependencies.guard;
+    f.dependencies.guard = async (...args) => {
+      const receipt = await guard(...args);
+      return {...receipt, assertUnchanged: async () => {throw new Error("PRIVATE_FINAL_FENCE_FAILURE");}};
+    };
+    await expect(deployGuardedFunctions(f.root, "dev", f.dependencies)).rejects.toThrow("guarded-functions-command-failed");
+    const bytes = await readFile(path.join(f.root, ".firebase/functions-deployment-completion/dev.json"), "utf8"), proof = JSON.parse(bytes);
+    expect(proof).toMatchObject({status: "BLOCKED", diagnostics: unavailableProcessDiagnostics("NOT_STARTED")});
+    expect(bytes).not.toContain("PRIVATE_"); expect(f.dependencies.execute).not.toHaveBeenCalled();
+  });
   it("records partial endpoint outcomes without retaining the CLI error or manufacturing a PASS", async () => {
     const f = await readyRunner();
     f.dependencies.execute.mockImplementation(async (_binary, _args, {context}) => {
       const result = completedExecution(context); result.completion.witness.status = "PARTIAL";
       result.completion.witness.reason = "endpoint-errors"; result.completion.witness.endpoints[0].outcome = "failed";
+      result.completion.diagnostics.witnessState = "PARTIAL";
       result.stderr = "PRIVATE_CLI_ERROR_DO_NOT_RETAIN"; return result;
     });
     await expect(deployGuardedFunctions(f.root, "dev", f.dependencies)).rejects.toThrow("functions-deployment-partial");
@@ -962,7 +1019,9 @@ describe("guarded direct Functions mutation boundary", () => {
       await writeFile(path.join(f.root, "functions/lib/index.js"), "changed-after-dispatch"); return completedExecution(context);
     });
     await expect(deployGuardedFunctions(f.root, "dev", f.dependencies)).rejects.toThrow("build-changed-during-guard");
-    expect(JSON.parse(await readFile(path.join(f.root, ".firebase/functions-deployment-completion/dev.json"), "utf8")).status).toBe("UNCONFIRMED");
+    expect(JSON.parse(await readFile(path.join(f.root, ".firebase/functions-deployment-completion/dev.json"), "utf8"))).toMatchObject({
+      status: "UNCONFIRMED", terminalSuccess: true, witness: {status: "COMPLETE"}, diagnostics: {
+        childState: "EXIT_ZERO", terminalState: "SUCCESS", witnessState: "COMPLETE"}});
     expect(f.dependencies.execute).toHaveBeenCalledOnce();
   });
 });

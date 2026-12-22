@@ -2,9 +2,8 @@ import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import observer from "./functions-deploy-observer-lib.cjs";
+import { PROCESS_DIAGNOSTICS_SCHEMA, STDOUT_LIMIT, WITNESS_LIMIT, unavailableProcessDiagnostics } from "./functions-deploy-diagnostics.mjs";
 
-const STDOUT_LIMIT = 1024 * 1024;
-const WITNESS_LIMIT = 512 * 1024;
 const defaultObserver = fileURLToPath(new URL("./functions-deploy-observer.cjs", import.meta.url));
 
 function boundedText(limit) {
@@ -12,12 +11,13 @@ function boundedText(limit) {
   let bytes = 0, overflow = false;
   return {
     push(chunk) {
-      bytes += chunk.length;
+      bytes = Math.min(limit + 1, bytes + chunk.length);
       if (bytes > limit) { overflow = true; return; }
       pieces.push(decoder.write(chunk));
     },
     end() { return overflow ? null : pieces.join("") + decoder.end(); },
     get overflow() { return overflow; },
+    get bytesCapped() { return bytes; },
   };
 }
 
@@ -44,39 +44,53 @@ function parseWitness(text, context) {
   catch { return { code: "functions-witness-invalid" }; }
 }
 
+function unavailableStart(code, childState, status = null, signal = null) {
+  return { status, signal, error: code, completion: { code, diagnostics: {
+    ...unavailableProcessDiagnostics(), childState, transportCode: code } } };
+}
+
 /** One child only. Raw CLI output and errors never escape this boundary. */
 export async function runFunctionsDeployment(executable, args, { root, context, contextPath, observerPath = defaultObserver }) {
   let checkedContext;
   try { checkedContext = observer.validateContext(context); }
   catch {
-    return { status: null, signal: null, error: "functions-process-context-invalid",
-      completion: { terminalSuccess: false, code: "functions-process-context-invalid" } };
+    return unavailableStart("functions-process-context-invalid", "NOT_STARTED");
   }
   return new Promise(resolve => {
     const stdout = boundedText(STDOUT_LIMIT), witness = boundedText(WITNESS_LIMIT);
-    let child, spawnFailed = false, streamFailed = false;
+    let child, spawnFailed = false, streamFailed = false, stderrObserved = false;
     try {
       child = spawn(process.execPath, ["--require", observerPath, executable, ...args], {
         cwd: root, env: { ...process.env, CLOUDSDK_CORE_DISABLE_PROMPTS: "1", SODC_FUNCTIONS_DEPLOY_CONTEXT: contextPath },
         stdio: ["inherit", "pipe", "pipe", "pipe"],
       });
     } catch {
-      resolve({ status: null, signal: null, error: "functions-process-start-failed",
-        completion: { terminalSuccess: false, code: "functions-process-start-failed" } });
+      resolve(unavailableStart("functions-process-start-failed", "START_FAILED"));
       return;
     }
     child.on("error", () => { spawnFailed = true; });
     child.stdout.on("data", chunk => stdout.push(chunk));
-    child.stderr.on("data", () => {}); // Drain without retaining even a bounded raw error.
+    child.stderr.on("data", chunk => { if (chunk.length) stderrObserved = true; }); // Drain without retaining raw errors.
     child.stdio[3].on("data", chunk => witness.push(chunk));
     for (const stream of [child.stdout, child.stderr, child.stdio[3]]) stream.on("error", () => { streamFailed = true; });
     child.on("close", (status, signal) => {
-      const terminal = terminalSuccess(stdout.end()), proof = parseWitness(witness.end(), checkedContext);
-      const code = spawnFailed ? "functions-process-start-failed" : stdout.overflow ? "functions-process-stdout-overflow" :
+      if (spawnFailed) {
+        resolve(unavailableStart("functions-process-start-failed", "START_FAILED", status, signal));
+        return;
+      }
+      const terminalText = stdout.end(), terminal = terminalSuccess(terminalText), proof = parseWitness(witness.end(), checkedContext);
+      const code = stdout.overflow ? "functions-process-stdout-overflow" :
         witness.overflow ? "functions-process-witness-overflow" : streamFailed ? "functions-process-output-read-failed" :
           status !== 0 || signal !== null ? "functions-process-exit-failed" : !terminal ? "functions-terminal-result-invalid" : proof.code;
-      resolve({ status, signal, ...(spawnFailed ? { error: "functions-process-start-failed" } : {}),
-        completion: { terminalSuccess: terminal, ...(proof.witness ? { witness: proof.witness } : {}), code } });
+      const witnessState = proof.witness?.status ?? ({"functions-process-witness-overflow": "OVERFLOW", "functions-witness-missing": "MISSING",
+        "functions-witness-framing-invalid": "FRAMING_INVALID", "functions-witness-invalid": "INVALID"})[proof.code];
+      const diagnostics = {schemaVersion: PROCESS_DIAGNOSTICS_SCHEMA,
+        childState: signal !== null ? "SIGNALED" : status === 0 ? "EXIT_ZERO" : Number.isInteger(status) ? "EXIT_NONZERO" : "UNAVAILABLE",
+        terminalState: stdout.overflow ? "OVERFLOW" : terminal ? "SUCCESS" : terminalText === "" ? "MISSING" : "INVALID",
+        witnessState, transportCode: code, outputReadFailed: streamFailed,
+        stdoutBytesCapped: stdout.bytesCapped, witnessBytesCapped: witness.bytesCapped, stderrObserved};
+      resolve({ status, signal,
+        completion: { terminalSuccess: terminal, ...(proof.witness ? { witness: proof.witness } : {}), code, diagnostics } });
     });
   });
 }
