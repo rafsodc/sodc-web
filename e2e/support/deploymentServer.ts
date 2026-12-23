@@ -124,6 +124,14 @@ export async function startDeploymentServer(builds: Record<"A" | "B", string>, o
     publish(build) { active = build; },
     failAsset(pathname) { failedAsset = pathname; },
     missingAssets(mode) { missingMode = mode; },
-    async close() { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); },
+    async close() {
+      await new Promise<void>((resolve, reject) => {
+        server.close(error => error ? reject(error) : resolve());
+        // Offline/navigation tests can leave unfinished HTTP connections. Stop
+        // accepting new ones first, then close the rest instead of waiting for
+        // the browser to release them during its later fixture teardown.
+        server.closeAllConnections();
+      });
+    },
   };
 }

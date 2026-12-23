@@ -1,6 +1,9 @@
 import { HttpsError } from "firebase-functions/v2/https";
 import { defineSecret } from "firebase-functions/params";
-import Stripe from "stripe";
+import { createRequire } from "node:module";
+import type Stripe from "stripe";
+
+const requireFromPaymentConfig = createRequire(__filename);
 
 export type StripeClient = InstanceType<typeof Stripe>;
 
@@ -24,5 +27,11 @@ export function requireStripe(secretValue: string | undefined): StripeClient {
   if (!secretValue) {
     throw new HttpsError("failed-precondition", "Stripe is not configured on the server");
   }
-  return new Stripe(secretValue);
+  // Match TypeScript's CommonJS default interop when the SDK is first needed.
+  const stripeModule = requireFromPaymentConfig("stripe") as typeof Stripe & {
+    __esModule?: unknown;
+    default: typeof Stripe;
+  };
+  const StripeConstructor = stripeModule && stripeModule.__esModule ? stripeModule.default : stripeModule;
+  return new StripeConstructor(secretValue);
 }

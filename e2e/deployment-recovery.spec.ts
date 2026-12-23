@@ -1,6 +1,8 @@
 import { expect, test, type BrowserContext, type Locator, type Page, type Route } from "@playwright/test";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { readFile, readdir, writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
 import path from "node:path";
 import { buildDeployments, type BuiltDeployment } from "./support/deploymentBuilds";
 import { startDeploymentServer, type DeploymentServer } from "./support/deploymentServer";
@@ -143,6 +145,58 @@ async function expectCommunicationsReady(page: Page) {
   await expect(page.getByRole("heading", { name: "Section send history", exact: true })).toBeVisible();
   await expect(page.getByRole("progressbar")).toHaveCount(0);
 }
+
+test("test server cleanup closes an unfinished loopback HTTP connection", async () => {
+  const server = await startDeploymentServer(localFixture.directories);
+  const endpoint = { host: "127.0.0.1", port: Number(new URL(server.url).port) };
+  const socket = createConnection(endpoint);
+  let closing: Promise<void> | undefined;
+  try {
+    await once(socket, "connect");
+    const response = new Promise<string>((resolve, reject) => {
+      let received = "";
+      // Bound only this read. An idle socket timeout could close the unfinished
+      // request later and accidentally make graceful-only cleanup pass.
+      const timer = setTimeout(() => reject(new Error("Test server did not send an HTTP status line")), 2_000);
+      const fail = (error: Error) => { clearTimeout(timer); reject(error); };
+      const onData = (bytes: Buffer) => {
+        received += bytes.toString();
+        const end = received.indexOf("\r\n");
+        if (end === -1) return;
+        socket.off("data", onData);
+        clearTimeout(timer);
+        resolve(received.slice(0, end));
+      };
+      socket.on("data", onData);
+      socket.once("error", fail);
+      socket.once("end", () => fail(new Error("Test server ended before its HTTP status line")));
+      socket.once("close", () => fail(new Error("Test server closed before its HTTP status line")));
+    });
+    // The response proves the server accepted this connection. The deliberately
+    // unsent body keeps the HTTP request unfinished even after that response.
+    socket.write("GET /__away HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\n");
+    expect(await response).toBe("HTTP/1.1 200 OK");
+    expect(server.requests).toEqual([{ method: "GET", pathname: "/__away", build: "A", status: 200 }]);
+    let closed = false;
+    closing = server.close().then(() => { closed = true; });
+    await expect.poll(() => closed, { timeout: 2_000, message: "Server cleanup must not wait for the browser to finish a request" }).toBe(true);
+    await expect.poll(() => socket.destroyed, { timeout: 2_000 }).toBe(true);
+    const probe = createConnection(endpoint);
+    try {
+      const outcome = new Promise<string>(resolve => {
+        const timer = setTimeout(() => finish("timeout"), 2_000);
+        function finish(value: string) { clearTimeout(timer); resolve(value); }
+        probe.once("connect", () => finish("connected"));
+        probe.once("error", (error: NodeJS.ErrnoException) => finish(error.code ?? "unknown-error"));
+      });
+      expect(await outcome).toBe("ECONNREFUSED");
+    } finally { probe.destroy(); }
+    expect(server.acceptedBusinessWrites).toBe(0);
+  } finally {
+    socket.destroy();
+    await (closing ?? server.close());
+  }
+});
 
 test("actual event Communications loads only on first use and keeps drafts across task navigation", async ({ context, page }) => {
   const server = await serverFor(actualApp);
