@@ -136,24 +136,26 @@ describe("directory Auth concurrency through the installed callable SDK", () => 
   });
 
   describe.each(paths)("%s", path => {
-    it("caps nine batches at two and replenishes the first free slot without waiting for its older sibling", async () => {
+    it("caps nine batches at three and replenishes the first free slot without waiting for its older siblings", async () => {
       const rows = people(900), work = gated(rows); setPopulation(rows); getUsers.mockImplementation(work.implementation);
       const pending = observe(invoke(path));
       try {
         await work.started[0].promise; await flush();
-        expect(work.inputs).toHaveLength(2); expect(work.active()).toBe(2); expect(work.maximum()).toBe(2);
-        for (let index = 1; index < work.expected.length; index++) {
+        expect(work.inputs).toHaveLength(3); expect(work.active()).toBe(3); expect(work.maximum()).toBe(3);
+        for (let index = 2; index < work.expected.length; index++) {
           expect(work.inputs).toHaveLength(Math.min(index + 1, work.expected.length));
           work.resolve(index); await flush();
           expect(work.inputs).toHaveLength(Math.min(index + 2, work.expected.length));
           expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled();
         }
-        work.resolve(0); const result = await pending.done;
+        work.resolve(0); await flush();
+        expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled();
+        work.resolve(1); const result = await pending.done;
         expect(result.ok).toBe(true); if (!result.ok) throw result.error;
         expect(responseRows(result.value).map(row => row.id)).toEqual(rows.map(row => row.id));
         expect(work.inputs.map(ids => ids.length)).toEqual([100, 100, 100, 100, 100, 100, 100, 100, 100]);
         expect(work.inputs.flatMap(ids => ids.map(x => x.uid))).toEqual(rows.map(row => row.id));
-        expect(work.maximum()).toBe(2); expect(info).toHaveBeenCalledTimes(1);
+        expect(work.maximum()).toBe(3); expect(info).toHaveBeenCalledTimes(1);
       } finally {work.drain(); await pending.done;}
     });
 
@@ -174,11 +176,12 @@ describe("directory Auth concurrency through the installed callable SDK", () => 
       expect(inheritedQuery).toHaveBeenCalledTimes(1);
     });
 
-    it.each([0, 1, 100])("handles %i candidates without extra batches", async count => {
+    it.each([0, 1, 100, 101, 200, 201])("handles %i candidates without extra batches", async count => {
       const rows = people(count); setPopulation(rows);
       expect(responseRows(await invoke(path)).map(row => row.id)).toEqual(rows.map(row => row.id));
-      expect(getUsers).toHaveBeenCalledTimes(count === 0 ? 0 : 1);
-      if (count) expect(getUsers).toHaveBeenCalledExactlyOnceWith(rows.map(({id}) => ({uid: id})));
+      expect(getUsers).toHaveBeenCalledTimes(Math.ceil(count / 100));
+      expect(getUsers.mock.calls.map(([ids]) => ids)).toEqual(Array.from({length: Math.ceil(count / 100)}, (_, index) =>
+        rows.slice(index * 100, index * 100 + 100).map(({id}) => ({uid: id}))));
     });
 
     it.each(["unverified", "missing"] as const)("retains neither positive nor %s verification results across requests", async negative => {
@@ -193,8 +196,10 @@ describe("directory Auth concurrency through the installed callable SDK", () => 
       for (const [ids] of getUsers.mock.calls) expect(ids).toEqual(rows.map(({id}) => ({uid: id})));
     });
 
-    it.each(["first", "later", "oldest-after-replenishment", "simultaneous", "synchronous", "undefined"] as const)("drains started work and returns no partial success after a %s failure", async mode => {
-      const rows = people(401), work = gated(rows); setPopulation(rows);
+    it.each(["first", "later", "oldest-after-replenishment", "simultaneous", "third-first-observed", "synchronous", "undefined"] as const)("drains started work and returns no partial success after a %s failure", async mode => {
+      // Seven batches leave queued work after two replenishments, so the
+      // stop-admission assertions cannot pass merely by exhausting the queue.
+      const rows = people(601), work = gated(rows); setPopulation(rows);
       const firstError = new HttpsError("unavailable", "invented private first failure");
       getUsers.mockImplementation((ids: Identifier[]) => {
         if (mode === "synchronous" && work.inputs.length === 0) {
@@ -207,56 +212,70 @@ describe("directory Auth concurrency through the installed callable SDK", () => 
         await work.started[0].promise; await flush();
         if (mode === "synchronous") {
           // Both handlers use the async timing wrapper: a synchronous SDK throw
-          // reaches the worker as a rejection after its sibling is admitted.
-          expect(work.inputs).toHaveLength(2);
-          expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(1);
+          // reaches the worker as a rejection after both siblings are admitted.
+          expect(work.inputs).toHaveLength(3);
+          expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(1); await flush();
+          expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(2);
         } else {
-          expect(work.inputs).toHaveLength(2);
+          expect(work.inputs).toHaveLength(3);
           if (mode === "oldest-after-replenishment") {
-            work.resolve(1); await flush(); expect(work.inputs).toHaveLength(3);
             work.resolve(2); await flush(); expect(work.inputs).toHaveLength(4);
+            work.resolve(3); await flush(); expect(work.inputs).toHaveLength(5);
             work.gates[0].reject(new Error("invented slow oldest failure")); await flush();
-            expect(work.inputs).toHaveLength(4); expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(3);
+            expect(work.inputs).toHaveLength(5); expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(1); await flush();
+            expect(work.inputs).toHaveLength(5); expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(4);
           } else if (mode === "later") {
-            work.resolve(1); await flush(); expect(work.inputs).toHaveLength(3);
-            work.gates[2].reject(new Error("invented private later failure")); await flush();
-            expect(work.inputs).toHaveLength(3); expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(0);
+            work.resolve(2); await flush(); expect(work.inputs).toHaveLength(4);
+            work.gates[3].reject(new Error("invented private later failure")); await flush();
+            expect(work.inputs).toHaveLength(4); expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(0); await flush();
+            expect(work.inputs).toHaveLength(4); expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(1);
           } else if (mode === "simultaneous") {
             work.gates[1].reject(firstError); work.gates[0].reject(new HttpsError("resource-exhausted", "invented second failure"));
+            await flush(); expect(work.inputs).toHaveLength(3); expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(2);
+          } else if (mode === "third-first-observed") {
+            work.gates[2].reject(firstError); await flush();
+            expect(work.inputs).toHaveLength(3); expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled();
+            work.gates[0].reject(new HttpsError("resource-exhausted", "invented later failure")); await flush();
+            expect(work.inputs).toHaveLength(3); expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(1);
           } else {
             work.gates[0].reject(mode === "undefined" ? undefined : new Error("invented private first failure")); await flush();
-            expect(work.inputs).toHaveLength(2); expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(1);
+            expect(work.inputs).toHaveLength(3); expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(1); await flush();
+            expect(work.inputs).toHaveLength(3); expect(pending.settled()).toBe(false); expect(info).not.toHaveBeenCalled(); work.resolve(2);
           }
         }
-        await expectFailure(path, pending, mode === "simultaneous" ? firstError : undefined);
-        expect(work.inputs).toHaveLength(mode === "oldest-after-replenishment" ? 4 : mode === "later" ? 3 : 2);
+        const hasOriginalError = mode === "simultaneous" || mode === "third-first-observed";
+        await expectFailure(path, pending, hasOriginalError ? firstError : undefined);
+        expect(work.inputs).toHaveLength(mode === "oldest-after-replenishment" ? 5 : mode === "later" ? 4 : 3);
         expect(work.active()).toBe(0);
         expect(info).toHaveBeenCalledTimes(1);
-        const record = info.mock.calls[0][1] as {outcome: string; returnedCount: number | null; authBatchAttempts: number; authBatchSuccesses: number};
+        const record = info.mock.calls[0][1] as {outcome: string; errorCode: string | null; returnedCount: number | null; authBatchAttempts: number; authBatchSuccesses: number};
         expect(record.outcome).toBe(path === "bundle" ? "content-error" : "error"); expect(record.returnedCount).toBeNull();
-        expect(record.authBatchAttempts).toBe(mode === "oldest-after-replenishment" ? 4 : mode === "later" ? 3 : 2);
-        expect(record.authBatchSuccesses).toBe(mode === "oldest-after-replenishment" ? 3 : mode === "later" ? 2 : mode === "simultaneous" ? 0 : 1);
+        if (hasOriginalError) expect(record.errorCode).toBe(firstError.code);
+        expect(record.authBatchAttempts).toBe(mode === "oldest-after-replenishment" ? 5 : mode === "later" ? 4 : 3);
+        expect(record.authBatchSuccesses).toBe(mode === "oldest-after-replenishment" ? 4 : mode === "later" ? 3 : hasOriginalError ? 1 : 2);
         const snapshot = JSON.stringify(info.mock.calls); await flush(); expect(JSON.stringify(info.mock.calls)).toBe(snapshot);
       } finally {work.drain(); await pending.done;}
     });
 
-    it("keeps the two-worker cap and failures request-local while another request completes", async () => {
-      const a = people(201, "request-a-"), b = people(201, "request-b-"), wa = gated(a), wb = gated(b);
+    it("keeps the three-worker cap and failures request-local while another request completes", async () => {
+      const a = people(401, "request-a-"), b = people(401, "request-b-"), wa = gated(a), wb = gated(b);
       membersQuery.mockImplementation(async ({sectionId: id}) => roster(id === sectionId ? a : b, [], [], id) as never);
       getUsers.mockImplementation((ids: Identifier[]) => (ids[0].uid.startsWith("request-a-") ? wa : wb).implementation(ids));
       const pa = observe(invoke(path, {}, sectionId, "caller-a")), pb = observe(invoke(path, {}, secondSectionId, "caller-b"));
       try {
-        await wa.started[0].promise; await flush(); expect(wa.inputs).toHaveLength(2); expect(wb.inputs).toHaveLength(2);
-        expect(wa.active() + wb.active()).toBe(4);
+        await wa.started[0].promise; await flush(); expect(wa.inputs).toHaveLength(3); expect(wb.inputs).toHaveLength(3);
+        expect(wa.active() + wb.active()).toBe(6);
         wa.gates[0].reject(new Error("invented request-local failure")); await flush();
-        wb.resolve(1); await flush(); expect(wb.inputs).toHaveLength(3); expect(wa.inputs).toHaveLength(2);
-        wb.resolve(2); wb.resolve(0); const result = await pb.done;
+        wb.resolve(2); await flush(); expect(wb.inputs).toHaveLength(4); expect(wa.inputs).toHaveLength(3);
+        wb.resolve(3); await flush(); expect(wb.inputs).toHaveLength(5); expect(wa.inputs).toHaveLength(3);
+        wb.resolve(4); wb.resolve(1); wb.resolve(0); const result = await pb.done;
         expect(result.ok).toBe(true); if (!result.ok) throw result.error;
         expect(responseRows(result.value).map(row => row.id)).toEqual(b.map(row => row.id));
         expect(pa.settled()).toBe(false); expect(info).toHaveBeenCalledTimes(1); const firstRecord = JSON.stringify(info.mock.calls[0]);
-        wa.resolve(1); await expectFailure(path, pa);
+        wa.resolve(1); await flush(); expect(pa.settled()).toBe(false); expect(info).toHaveBeenCalledTimes(1);
+        wa.resolve(2); await expectFailure(path, pa);
         expect(info).toHaveBeenCalledTimes(2); expect(JSON.stringify(info.mock.calls[0])).toBe(firstRecord);
-        expect(wa.maximum()).toBe(2); expect(wb.maximum()).toBe(2); expect(authority).toHaveBeenCalledTimes(2);
+        expect(wa.maximum()).toBe(3); expect(wb.maximum()).toBe(3); expect(authority).toHaveBeenCalledTimes(2);
       } finally {wa.drain(); wb.drain(); await Promise.all([pa.done, pb.done]);}
     });
 
