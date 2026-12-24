@@ -46,8 +46,14 @@ Fixed offline models demonstrate both costs:
 
 | Identical batch-indexed fixture | Two workers | Three workers |
 | --- | ---: | ---: |
-| Oldest lookup fails at 800 virtual ms, other lookups take 200 ms | 5 calls admitted | 9 calls admitted |
-| First lookup fails at 50 virtual ms; siblings take 200 and 1,200 ms | error/drain completion at 200 virtual ms | error/drain completion at 1,200 virtual ms |
+| 1,501 candidates / 16 batches; oldest lookup fails at 800 virtual ms, other lookups take 200 ms | 5 calls admitted | 9 calls admitted |
+| 1,501 candidates / 16 batches; first lookup fails at 50 virtual ms, second and third take 200 and 1,200 ms, remaining lookups take 200 ms | error/drain completion at 200 virtual ms | error/drain completion at 1,200 virtual ms |
+
+At each virtual time, the driver settles all completions due then in original
+admission order, then flushes microtasks before advancing the clock. In the first
+row, the oldest failure is therefore observed before successes due at the same
+800 ms. The 5-versus-9 counts depend on this 16-batch fixture and tie ordering;
+different population sizes or completion ordering can admit different totals.
 
 These are invented failure schedules, not observed Google behavior or expected
 error-response times. The first observed rejection is retained, including an
@@ -180,6 +186,13 @@ GetAccountInfo quota mapping, per-principal headroom or burst safety. Its local
 record is `.firebase/release-evidence/650-auth-headroom-20261224-0f006b49/`,
 manifest SHA-256 `b2bb1b3a69a1d1ae534442a54ebf4ee04d8e94d002ef8051ddab1f4ae051befc`.
 That screening supported offline research, not a live concurrency approval.
+Its recommendation remains: **keep Production at two** until a separately
+reviewed rollout completes its fresh checks and receives authorization. At that
+review's point in time, both directory services had a 20-instance cap and 80
+requests per instance. Across the two services, the nominal configured capacity
+was 3,200 request slots, or up to 9,600 simultaneous logical lookups with three
+workers. This is a capacity product, not observed concurrency or a safe Auth
+budget, and must not be compared directly with a per-minute quota.
 Refresh aggregate quota/traffic and configuration checks before any rollout;
 avoid a quota failure triggering an application retry or a partial result.
 
@@ -190,6 +203,12 @@ demonstrate a multi-batch speedup. Representative fixtures or later Production
 observations need their own scoped plan. Review concurrent requests and failures
 offline; no live fault injection, real-phone testing, email or payment is needed.
 The normal guarded Functions release process and environment-specific approval
-still apply. No deployment or live acceptance is implied by merging this change.
+still apply. Merging puts the three-worker constant on `main`; no workflow
+deploys it automatically. Any subsequent Functions release from that source that
+includes the directory callables would ship three workers, even if the release
+is for another change. Keep that release hold explicit for operators: do not
+deploy those callables until the environment's fresh checks, guarded proposal,
+preflight and separate authorization cover this concurrency change. No deployment
+or live acceptance is implied by merging this change.
 
 #650 stays open.
