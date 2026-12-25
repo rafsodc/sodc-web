@@ -131,9 +131,9 @@ describe("directory timing real-handler integration", () => {
       expect(warn).not.toHaveBeenCalled(); expect(error).not.toHaveBeenCalled();
     });
 
-    it("keeps two Auth batches in flight, replenishes a freed slot and preserves roster order", async () => {
-      const rows = Array.from({ length: 201 }, (_, n) => person(n));
-      const batches = [rows.slice(0, 100), rows.slice(100, 200), rows.slice(200)];
+    it("keeps three Auth batches in flight, replenishes freed slots and preserves roster order", async () => {
+      const rows = Array.from({ length: 401 }, (_, n) => person(n));
+      const batches = Array.from({ length: 5 }, (_, index) => rows.slice(index * 100, (index + 1) * 100));
       const replies = batches.map(batch => ({ users: [...batch].reverse().map(({ id }) => ({ uid: id, emailVerified: true })) }));
       const started = batches.map(() => deferred<void>()), releases = replies.map(() => deferred<typeof replies[number]>());
       setRoster(rows);
@@ -151,15 +151,21 @@ describe("directory timing real-handler integration", () => {
       const completed = pending.then(value => { settled = true; return { value, error: null }; }, caught => { settled = true; return { value: null, error: caught }; });
       try {
         await started[0].promise; await flush();
-        // A sequential worker has only one call; unbounded Promise.all has three.
-        expect(getUsers).toHaveBeenCalledTimes(2);
-        expect(inFlight).toBe(2);
+        // Cap two admits only two; unbounded Promise.all admits all five.
+        expect(getUsers).toHaveBeenCalledTimes(3);
+        expect(inFlight).toBe(3);
         expect(info).not.toHaveBeenCalled();
         releases[1].resolve(replies[1]); await flush();
-        expect(getUsers).toHaveBeenCalledTimes(3);
-        expect(getUsers.mock.calls[2][0]).toEqual(batches[2].map(({ id }) => ({ uid: id })));
-        expect(inFlight).toBe(2);
+        expect(getUsers).toHaveBeenCalledTimes(4);
+        expect(getUsers.mock.calls[3][0]).toEqual(batches[3].map(({ id }) => ({ uid: id })));
+        expect(inFlight).toBe(3);
         releases[2].resolve(replies[2]); await flush();
+        expect(getUsers).toHaveBeenCalledTimes(5);
+        expect(getUsers.mock.calls[4][0]).toEqual(batches[4].map(({ id }) => ({ uid: id })));
+        expect(inFlight).toBe(3);
+        releases[4].resolve(replies[4]); await flush();
+        expect(inFlight).toBe(2); expect(settled).toBe(false); expect(info).not.toHaveBeenCalled();
+        releases[3].resolve(replies[3]); await flush();
         expect(inFlight).toBe(1);
         expect(settled).toBe(false);
         expect(info).not.toHaveBeenCalled();
@@ -168,13 +174,13 @@ describe("directory timing real-handler integration", () => {
         const members = "members" in result ? result.members
           : result.content?.kind === "MEMBERS" && result.content.status === "ready" ? result.content.members : null;
         if (members === null) throw new Error("Expected a complete directory response");
-        expect(members).toHaveLength(201);
+        expect(members).toHaveLength(401);
         expect(members.map(member => member.id)).toEqual(rows.map(member => member.id));
         expect(getUsers.mock.calls.flatMap(([ids]) => ids.map(({ uid }: { uid: string }) => uid))).toEqual(rows.map(member => member.id));
-        expect(getUsers.mock.calls.map(([ids]) => ids.length)).toEqual([100, 100, 1]);
-        expect(maximumInFlight).toBe(2); expect(inFlight).toBe(0);
+        expect(getUsers.mock.calls.map(([ids]) => ids.length)).toEqual([100, 100, 100, 100, 1]);
+        expect(maximumInFlight).toBe(3); expect(inFlight).toBe(0);
         expect(timing(path)).toMatchObject({ surface: "members", outcome: "success", errorCode: null,
-          candidateCount: 201, returnedCount: 201, authBatchAttempts: 3, authBatchSuccesses: 3 });
+          candidateCount: 401, returnedCount: 401, authBatchAttempts: 5, authBatchSuccesses: 5 });
       } finally {
         releases.forEach((release, index) => release.resolve(replies[index]));
         await completed;
@@ -197,31 +203,34 @@ describe("directory timing real-handler integration", () => {
       const pending = call(path);
       const completed = pending.then(value => { settled = true; return { value, error: null }; }, caught => { settled = true; return { value: null, error: caught }; });
       try {
-        await flush(); expect(getUsers).toHaveBeenCalledTimes(2); expect(inFlight).toBe(2);
+        await flush(); expect(getUsers).toHaveBeenCalledTimes(3); expect(inFlight).toBe(3);
         if (failure === "later") {
           releases[0].resolve(replies[0]); await flush();
-          expect(getUsers).toHaveBeenCalledTimes(3); expect(inFlight).toBe(2);
+          expect(getUsers).toHaveBeenCalledTimes(4); expect(inFlight).toBe(3);
           releases[1].reject(original);
         } else if (failure === "simultaneous") {
           releases[1].reject(original); releases[0].reject(secondary);
         } else releases[0].reject(original);
         await flush();
-        const expectedAttempts = failure === "later" ? 3 : 2;
+        const expectedAttempts = failure === "later" ? 4 : 3;
         expect(getUsers).toHaveBeenCalledTimes(expectedAttempts);
-        if (failure !== "simultaneous") {
-          expect(settled).toBe(false); expect(info).not.toHaveBeenCalled();
-          releases[failure === "later" ? 2 : 1].reject(secondary);
-        }
+        expect(settled).toBe(false); expect(info).not.toHaveBeenCalled();
+        if (failure !== "simultaneous") releases[failure === "later" ? 3 : 1].reject(secondary);
+        await flush();
+        // Even after both failures are observed, the third admitted peer must drain.
+        expect(settled).toBe(false); expect(info).not.toHaveBeenCalled();
+        expect(getUsers).toHaveBeenCalledTimes(expectedAttempts);
+        releases[2].resolve(replies[2]);
         const outcome = await completed;
         if (path === "bundle") {
           expect(outcome.value).toMatchObject({ hasAccess: true, content: { kind: "MEMBERS", status: "error" } });
           expect(outcome.value).not.toHaveProperty("content.members");
         } else expect(outcome.error).toBe(original);
         expect(getUsers).toHaveBeenCalledTimes(expectedAttempts);
-        expect(inFlight).toBe(0); expect(maximumInFlight).toBe(2);
+        expect(inFlight).toBe(0); expect(maximumInFlight).toBe(3);
         expect(timing(path)).toMatchObject({ surface: "members", outcome: path === "bundle" ? "content-error" : "error",
           errorCode: "unavailable", candidateCount: 501, returnedCount: null, authBatchAttempts: expectedAttempts,
-          authBatchSuccesses: failure === "later" ? 1 : 0 });
+          authBatchSuccesses: failure === "later" ? 2 : 1 });
       } finally {
         releases.forEach((release, index) => release.resolve(replies[index]));
         await completed;

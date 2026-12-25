@@ -135,7 +135,7 @@ describe('measurement-only real callable dependency probes', () => {
   });
 
   describe.each(paths)('%s population', path => {
-    it.each([99, 100, 101, 200, 201])('verifies %i unique candidates in batches of at most100 with at most two in flight', async count => {
+    it.each([99, 100, 101, 200, 201, 301, 401])('verifies %i unique candidates in batches of at most100 with at most three in flight', async count => {
       const rows = population(count), batchSizes = Array.from({ length: Math.ceil(count / 100) }, (_, index) => Math.min(100, count - index * 100));
       const gates = batchSizes.map(() => deferred<void>());
       let inFlight = 0, maximumInFlight = 0;
@@ -152,21 +152,21 @@ describe('measurement-only real callable dependency probes', () => {
       const completed = pending.then(value => { settled = true; return { value, error: null }; }, error => { settled = true; return { value: null, error }; });
       try {
         await flush();
-        expect(storage.authUsers).toHaveBeenCalledTimes(Math.min(2, batchSizes.length));
-        expect(inFlight).toBe(Math.min(2, batchSizes.length));
-        if (batchSizes.length > 1) {
-          gates[1].resolve(); await flush();
-          if (batchSizes.length > 2) {
-            expect(storage.authUsers).toHaveBeenCalledTimes(3); expect(inFlight).toBe(2);
-            gates[2].resolve(); await flush();
-          }
-          expect(inFlight).toBe(1); expect(settled).toBe(false);
+        expect(storage.authUsers).toHaveBeenCalledTimes(Math.min(3, batchSizes.length));
+        expect(inFlight).toBe(Math.min(3, batchSizes.length));
+        // Keep the oldest request open while later slots independently replenish.
+        for (let index = 1; index < batchSizes.length; index++) {
+          expect(storage.authUsers.mock.calls[index][0]).toEqual(rows.slice(index * 100, (index + 1) * 100).map(({ id }) => ({ uid: id })));
+          gates[index].resolve(); await flush();
+          expect(storage.authUsers).toHaveBeenCalledTimes(Math.min(3 + index, batchSizes.length));
+          expect(settled).toBe(false);
         }
+        expect(inFlight).toBe(1);
         gates[0].resolve();
         const returned = responseRows(path, await pending);
         expect(returned).toHaveLength(count);
         expect(returned.map(row => row.id)).toEqual(rows.map(row => row.id));
-        expect(maximumInFlight).toBe(Math.min(2, batchSizes.length));
+        expect(maximumInFlight).toBe(Math.min(3, batchSizes.length));
         expect(inFlight).toBe(0);
         expect(storage.authUsers.mock.calls.map(([ids]) => ids.length)).toEqual(batchSizes);
         expect(storage.authUsers.mock.calls.flatMap(([ids]) => ids.map(({ uid }: { uid: string }) => uid))).toEqual(rows.map(row => row.id));
@@ -180,23 +180,26 @@ describe('measurement-only real callable dependency probes', () => {
       setPopulation(population(501));
       const first = deferred<{ users: { uid: string; emailVerified: boolean }[] }>();
       const second = deferred<{ users: { uid: string; emailVerified: boolean }[] }>();
+      const third = deferred<{ users: { uid: string; emailVerified: boolean }[] }>();
       let settled = false;
-      storage.authUsers.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+      storage.authUsers.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise).mockImplementationOnce(() => third.promise);
       const pending = call(path);
       const completed = pending.then(value => { settled = true; return { value, error: null }; }, error => { settled = true; return { value: null, error }; });
       try {
-        await flush(); expect(storage.authUsers).toHaveBeenCalledTimes(2);
+        await flush(); expect(storage.authUsers).toHaveBeenCalledTimes(3);
         first.reject(new Error('Invented first Auth failure')); await flush();
-        expect(storage.authUsers).toHaveBeenCalledTimes(2); expect(settled).toBe(false);
-        second.resolve({ users: [] });
+        expect(storage.authUsers).toHaveBeenCalledTimes(3); expect(settled).toBe(false);
+        second.resolve({ users: [] }); await flush();
+        expect(storage.authUsers).toHaveBeenCalledTimes(3); expect(settled).toBe(false);
+        third.resolve({ users: [] });
         const outcome = await completed;
         if (path === 'bundle') {
           expect(outcome.value).toMatchObject({ hasAccess: true, content: { kind: 'MEMBERS', status: 'error' } });
           expect(outcome.value).not.toHaveProperty('content.members');
         } else expect(outcome.error).toMatchObject({ code: 'internal', message: 'Internal server error' });
-        expect(storage.authUsers).toHaveBeenCalledTimes(2);
+        expect(storage.authUsers).toHaveBeenCalledTimes(3);
       } finally {
-        first.resolve({ users: [] }); second.resolve({ users: [] }); await completed;
+        first.resolve({ users: [] }); second.resolve({ users: [] }); third.resolve({ users: [] }); await completed;
       }
     });
 

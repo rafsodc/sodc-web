@@ -5,7 +5,7 @@ These offline probes exercise the current callable handlers from
 `.run` entry points. They measure **dependency counts, ordering and returned
 data rules**, with no artificial RPC delays and no cloud-latency result.
 The [bounded verification change](650-directory-auth-concurrency.md) retains these
-rules while allowing two fresh Auth lookups in flight per request.
+rules while allowing three fresh Auth lookups in flight per request.
 
 ## Boundaries
 
@@ -31,7 +31,7 @@ The rate-limit operations are synthetic and write no real bookkeeping.
 | Rate-limit storage | Ensure then consume, after access resolves | Ensure then consume, before population/access reads |
 | Population query | After access and rate limiting | Included in the initial four-read group |
 | Status inheritance | One additional `serviceListUsers` when a MEMBER group declares statuses | Same |
-| Verification | At most two Auth `getUsers` batches in flight per request, each with at most 100 unique candidates | Same |
+| Verification | At most three Auth `getUsers` batches in flight per request, each with at most 100 unique candidates | Same |
 
 Both paths use seven logical storage operations before Auth without status
 inheritance, or eight when the merged population requires `serviceListUsers`.
@@ -45,11 +45,20 @@ rejects. Neither returns a partially Auth-verified roster.
 
 ## Cases checked
 
-- Populations 99, 100, 101, 200 and 201 produce Auth batch sizes
-  `[99]`, `[100]`, `[100,1]`, `[100,100]` and `[100,100,1]` on **both** paths.
-  Deferred replies enforce a maximum of two in-flight Auth lookups. Completing
-  either batch admits the next, and out-of-order completion preserves the final
+- Populations 99, 100, 101, 200, 201, 301 and 401 produce Auth batch sizes
+  `[99]`, `[100]`, `[100,1]`, `[100,100]`, `[100,100,1]`,
+  `[100,100,100,1]` and `[100,100,100,100,1]` on **both** paths.
+  Deferred replies enforce exactly `min(3, ceil(count / 100))` simultaneous
+  lookups at the initial admission and at most three throughout. The oldest
+  batch remains pending while later slots independently replenish; completing
+  one of those slots admits the next queued batch without waiting for the
+  oldest. The response stays pending until every admitted lookup settles.
+  Reversed Auth replies and out-of-order batch completion preserve the final
   population order and exact candidate coverage.
+- A 501-candidate failure case starts three lookups with queued work remaining.
+  Rejecting the first stops further admission, but neither callable settles
+  after only the second lookup drains: the third must settle too. The bundle
+  then returns a content error and Refresh rejects, with no partial roster.
 - Explicit group duplicates and overlap with inherited-status users are merged
   before Auth verification; an explicit member is not discarded for a different
   membership status. The explicit record takes precedence over its inherited

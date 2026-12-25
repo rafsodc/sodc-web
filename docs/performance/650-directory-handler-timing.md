@@ -6,9 +6,9 @@ response/error contracts. The [read-only trace](650-directory-tracing.md) found
 startup-related first-preflight waits and a separate warm Production POST cost
 that existing traces could not split into application stages.
 
-The later [bounded verification change](650-directory-auth-concurrency.md) allows
-two member-Auth batches in flight per request. It retains this payload and all
-authority/privacy boundaries; the rollout records below describe the original
+The current [bounded verification implementation](650-directory-auth-concurrency.md)
+allows three member-Auth batches in flight per request. It retains this payload
+and all authority/privacy boundaries; the rollout records below describe the original
 sequential instrumentation release.
 
 ## Scope and record
@@ -68,7 +68,7 @@ category would need its own payload review.
 | `populationRead` | The directory population query |
 | `inheritanceRead` | Optional full-user query for inherited membership statuses |
 | `mergeProjection` | Existing source selection, deduplication and privacy projection; accumulated across its synchronous parts |
-| `authVerification` | Fresh member-Auth verification with at most two batches in flight per request, final verified filtering and failure drainage |
+| `authVerification` | Fresh member-Auth verification with at most three batches in flight per request, final verified filtering and failure drainage |
 | `sectionRead`, `callerGroupsRead`, `callerStatusRead` | Individual Refresh parallel reads; bundled access does not instrument them separately |
 
 Stages can overlap: Refresh's `access` contains its four child reads, and
@@ -76,7 +76,9 @@ Stages can overlap: Refresh's `access` contains its four child reads, and
 Null means no completed observation, not proof that no work occurred. For example,
 bundled access subreads are unmeasured individually, and a fail-fast parallel
 failure can leave another pending child null. Completion does not wait for late
-siblings or change the original failure ordering.
+storage-read siblings or change that failure ordering. Started Auth lookups are
+different: the bounded verification helper drains them before it returns, so
+their failure-drainage time is inside `authVerification` and the handler total.
 
 The handler total excludes SDK Auth/App Check verification, container startup,
 CORS/preflight, completion-log emission, SDK serialization and subsequent response transfer. An operation
@@ -89,17 +91,23 @@ that request's telemetry; throwing clocks or logger sinks do not change the
 action's result/error, add retries or delay it for another logging attempt.
 Recorder state is request-local and retains no member data.
 
-## Verification and Dev plan
+## Initial instrumentation verification and Dev plan (historical)
+
+The validation figures and Dev plan in this section belong to the original
+sequential instrumentation change. Current worker-bound, replenishment and
+failure-drainage regressions are described in the
+[bounded verification](650-directory-auth-concurrency.md) and
+[dependency probe](650-member-directory-backend-probes.md) documents.
 
 Pure recorder tests cover exact field/stage allowlists, hostile error payloads,
 invalid clocks/counts, original error identity, single emission, concurrent
 isolation and logger failure. Installed-SDK handler integration tests cover
 success, early authority/access errors, rate and dependency failures, partial
 Auth-batch failure, private contacts, logging scope and original query ordering.
-The prior dependency probes remain unchanged.
+The prior dependency probes remained unchanged in that instrumentation change.
 
-Local validation passes on Node 24.22.0: 148 Functions test files / 2,467 tests
-with coverage; root and Functions lint; Functions build; and all 27 prior
+Initial local validation passed on Node 24.22.0: 148 Functions test files / 2,467
+tests with coverage; root and Functions lint; Functions build; and all 27 prior
 dependency probes. This includes 37 pure recorder cases, 47 handler integration
 cases and entry-guard AST controls. The first full run caught test-folder/source-
 guard convention failures; they were corrected without changing budgets or
@@ -107,8 +115,8 @@ weakening security assertions. The selected entry guards now have structural
 checks for awaited authorization/rate checks before the protected core, including
 negative controls for removed, reordered and unawaited guards.
 
-Offline SDK discovery produces a byte-identical 85-endpoint manifest against the
-unchanged pre-instrumentation application: no endpoint option, region, trigger,
+Initial offline SDK discovery produced a byte-identical 85-endpoint manifest
+against the unchanged pre-instrumentation application: no endpoint option, region, trigger,
 resource setting, secret binding or API declaration changes. Independent internal
 reviews found no result/error, privacy or query-order regression. These reviews
 are supporting evidence, not external review or Dev acceptance.
@@ -258,7 +266,7 @@ compression change follows from these observations. The instrumentation is
 validated in Dev; at that stage the partial global rollout remained an operational
 follow-up. The later recovery is recorded above.
 
-## Review follow-up
+## Instrumentation review follow-up (historical)
 
 Independent review at `67a6afb…` found no defects and independently reproduced
 the 85-endpoint manifest equality and full 2,467-test Functions result. It could
@@ -269,11 +277,11 @@ The earlier review identified a Functions-suite coverage gap: a parallel
 Auth-batch mutation passed that suite at both base and reviewed head. It did not
 escape all CI: #759's separate 27-probe step, configured by
 `scripts/performance/member-directory-backend.vitest.config.mjs`, already caught
-the mutation with six failures across the 101/200/201-member cases. The follow-up
-tests add protection inside the Functions suite: each holds a batch open and
-requires the next batch to wait, for both directory callable paths. This protects
-the existing sequential behaviour; it changes no runtime source or Dev state.
-All 109 focused cases pass, including 49 handler cases, alongside Functions lint
+the mutation with six failures across the 101/200/201-member cases. That follow-up
+added protection inside the Functions suite: each test held a batch open and
+required the next batch to wait, for both directory callable paths. It protected
+the then-existing sequential behaviour and changed no runtime source or Dev state.
+All 109 focused cases passed, including 49 handler cases, alongside Functions lint
 and production-config type-checking. An isolated in-memory parallel-batch control
 fails both new cases immediately at the call-count assertion, without a timeout
 or an edit to runtime source. An extra editor/all-tests type check caught two

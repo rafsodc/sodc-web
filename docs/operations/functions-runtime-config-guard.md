@@ -62,6 +62,19 @@ template-readiness failure. Do not use a raw deploy or modified/fabricated recei
 as a workaround. The one-time legacy migration exception below remains limited to
 its separately authorized frozen cutover; it is not a general repair procedure.
 
+## Directory Auth concurrency release hold (#650 / #767)
+
+Source containing [#767](https://github.com/rafsodc/sodc-web/pull/767) raises the
+request-local Auth batch limit from two to three. Before any Dev or Production
+Functions release that includes `getSectionForUser` or `getSectionMembersMerged`,
+follow the [concurrency rollout requirements](../performance/650-directory-auth-concurrency.md#validation-and-rollout),
+even when releasing for another change. Keep Production at two until fresh
+quota/traffic/configuration checks, a guarded proposal, preflight and separate
+environment-specific authorization cover the three-worker change; retain scoped
+acceptance evidence after release. Merging #767 is not rollout authorization.
+This is a manual operator hold: this configuration guard does not enforce the
+application's worker limit or authorize its rollout.
+
 ## Prepare and review
 
 An existing endpoint's changed secret bindings fail before proposals, including

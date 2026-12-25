@@ -70,7 +70,7 @@ function toSectionMemberResponse(u: {
 }
 
 const DIRECTORY_AUTH_BATCH_SIZE = 100;
-const DIRECTORY_AUTH_CONCURRENCY = 2;
+const DIRECTORY_AUTH_CONCURRENCY = 3;
 
 /** Fresh, request-local Auth lookups; publish only after every required batch succeeds. */
 async function verifiedDirectoryMembers(members: SectionMemberResponse[], timing?: DirectoryTiming): Promise<SectionMemberResponse[]> {
