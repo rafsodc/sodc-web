@@ -4,7 +4,8 @@ const { isAbsolute } = require("node:path");
 
 const CONTEXT_SCHEMA = "sodc-functions-deploy-context/v1";
 const WITNESS_SCHEMA = "sodc-functions-deploy-witness/v1";
-const REASONS = Object.freeze(["plan-rejected", "multiple-plans", "apply-plan-threw", "apply-plan-rejected", "invalid-summary", "incomplete-results", "endpoint-errors"]);
+const INTERRUPTED_REASONS = Object.freeze(["apply-plan-not-started-at-exit", "apply-plan-pending-at-exit"]);
+const REASONS = Object.freeze(["plan-rejected", "multiple-plans", "apply-plan-threw", "apply-plan-rejected", "invalid-summary", "incomplete-results", "endpoint-errors", ...INTERRUPTED_REASONS]);
 const installed = new WeakSet();
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 const fail = code => { throw new Error(code); };
@@ -45,10 +46,12 @@ function validateWitness(value, context) {
   try {
     if (!keys(value, ["schemaVersion", "attemptId", "bindingSha256", "guardSha256", "projectId", "region", "status", "reason", "endpoints"]) ||
       value.schemaVersion !== WITNESS_SCHEMA || ["attemptId", "bindingSha256", "guardSha256", "projectId", "region"].some(key => value[key] !== checked[key]) ||
-      !["COMPLETE", "PARTIAL", "REJECTED"].includes(value.status) || !denseArray(value.endpoints) || value.endpoints.length > checked.endpoints.length ||
+      !["COMPLETE", "PARTIAL", "REJECTED", "INTERRUPTED"].includes(value.status) || !denseArray(value.endpoints) || value.endpoints.length > checked.endpoints.length ||
       (value.status === "COMPLETE" ? value.reason !== null : !REASONS.includes(value.reason))) fail("functions-deploy-witness-invalid");
     if (value.status === "REJECTED" && (!["plan-rejected", "multiple-plans"].includes(value.reason) || value.endpoints.length !== 0)) fail("functions-deploy-witness-invalid");
-    if (value.status === "PARTIAL" && ["plan-rejected", "multiple-plans"].includes(value.reason)) fail("functions-deploy-witness-invalid");
+    if (value.status === "PARTIAL" && ["plan-rejected", "multiple-plans", ...INTERRUPTED_REASONS].includes(value.reason)) fail("functions-deploy-witness-invalid");
+    if (value.status === "INTERRUPTED" && (!INTERRUPTED_REASONS.includes(value.reason) ||
+      (value.reason === "apply-plan-not-started-at-exit" ? value.endpoints.length !== 0 : value.endpoints.length !== checked.endpoints.length))) fail("functions-deploy-witness-invalid");
     const expected = new Map(checked.endpoints.map(row => [row.id, row.kind])), seen = new Set();
     const endpoints = value.endpoints.map(row => {
       if (!keys(row, ["id", "operation", "outcome"]) || !expected.has(row.id) || seen.has(row.id) ||
@@ -57,6 +60,7 @@ function validateWitness(value, context) {
       seen.add(row.id); return Object.freeze({ id: row.id, operation: row.operation, outcome: row.outcome });
     });
     if (value.status === "COMPLETE" && (endpoints.length !== expected.size || endpoints.some(row => row.outcome !== "success"))) fail("functions-deploy-witness-invalid");
+    if (value.status === "INTERRUPTED" && endpoints.some(row => row.outcome !== "missing")) fail("functions-deploy-witness-invalid");
     return Object.freeze({ schemaVersion: WITNESS_SCHEMA, attemptId: checked.attemptId, bindingSha256: checked.bindingSha256,
       guardSha256: checked.guardSha256, projectId: checked.projectId, region: checked.region, status: value.status, reason: value.reason,
       endpoints: Object.freeze(endpoints) });
@@ -92,8 +96,9 @@ function installObserver(Fabricator, context, emit) {
   if (typeof Fabricator !== "function" || !Fabricator.prototype || typeof Fabricator.prototype.applyPlan !== "function" || typeof emit !== "function") fail("functions-deploy-observer-invalid");
   if (installed.has(Fabricator)) fail("functions-deploy-observer-already-installed");
   const original = Fabricator.prototype.applyPlan;
-  let invoked = false;
+  let invoked = false, settledObserved = false, interruptionObserved = false, plannedOperations;
   const publish = (status, reason, endpoints) => {
+    if (status !== "INTERRUPTED") settledObserved = true;
     try {
       const returned = emit(validateWitness({ schemaVersion: WITNESS_SCHEMA, attemptId: checked.attemptId, bindingSha256: checked.bindingSha256,
         guardSha256: checked.guardSha256, projectId: checked.projectId, region: checked.region, status, reason, endpoints }, checked));
@@ -106,10 +111,11 @@ function installObserver(Fabricator, context, emit) {
     let operations;
     try { operations = planOperations(args[0], checked); }
     catch { publish("REJECTED", "plan-rejected", []); fail("functions-deploy-plan-rejected"); }
+    plannedOperations = operations;
     const missing = () => checked.endpoints.map(({ id }) => ({ id, operation: operations.get(id), outcome: "missing" }));
     let completionObserved = false;
     const complete = (status, reason, endpoints) => {
-      if (completionObserved) return;
+      if (completionObserved || interruptionObserved) return;
       completionObserved = true; publish(status, reason, endpoints);
     };
     const observe = summary => {
@@ -138,6 +144,14 @@ function installObserver(Fabricator, context, emit) {
     return returned;
   };
   installed.add(Fabricator);
+  return Object.freeze({ reportBeforeExit() {
+    if (settledObserved || interruptionObserved) return false;
+    interruptionObserved = true;
+    // A valid plan establishes only intended operations, never their outcomes.
+    const endpoints = plannedOperations ? checked.endpoints.map(({ id }) => ({ id, operation: plannedOperations.get(id), outcome: "missing" })) : [];
+    publish("INTERRUPTED", plannedOperations ? "apply-plan-pending-at-exit" : "apply-plan-not-started-at-exit", endpoints);
+    return true;
+  } });
 }
 
 module.exports = { CONTEXT_SCHEMA, WITNESS_SCHEMA, REASONS, validateContext, validateWitness, installObserver };

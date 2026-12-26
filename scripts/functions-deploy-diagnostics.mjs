@@ -4,7 +4,7 @@ export const WITNESS_LIMIT = 512 * 1024;
 
 const childStates = new Set(["NOT_STARTED", "START_FAILED", "EXIT_ZERO", "EXIT_NONZERO", "SIGNALED", "UNAVAILABLE"]);
 const terminalStates = new Set(["SUCCESS", "MISSING", "INVALID", "OVERFLOW", "UNAVAILABLE"]);
-const witnessStates = new Set(["COMPLETE", "PARTIAL", "REJECTED", "MISSING", "FRAMING_INVALID", "INVALID", "OVERFLOW", "UNAVAILABLE"]);
+const witnessStates = new Set(["COMPLETE", "PARTIAL", "REJECTED", "INTERRUPTED", "MISSING", "FRAMING_INVALID", "INVALID", "OVERFLOW", "UNAVAILABLE"]);
 const transportCodes = new Set([null, "functions-process-context-invalid", "functions-process-start-failed",
   "functions-process-stdout-overflow", "functions-process-witness-overflow", "functions-process-output-read-failed",
   "functions-process-exit-failed", "functions-terminal-result-invalid", "functions-witness-missing",

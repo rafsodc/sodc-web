@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { validateContext, installObserver } = require("./functions-deploy-observer-lib.cjs");
+const { installSourceTokenRetry } = require("./functions-source-token-retry.cjs");
 
 try {
   const file = process.env.SODC_FUNCTIONS_DEPLOY_CONTEXT;
@@ -17,7 +18,8 @@ try {
   if (context.cliExecutable !== process.argv[1]) throw new Error();
   const cliRoot = path.resolve(path.dirname(context.cliExecutable), "../..");
   const { Fabricator } = require(path.join(cliRoot, "lib/deploy/functions/release/fabricator.js"));
-  installObserver(Fabricator, context, witness => {
+  installSourceTokenRetry(Fabricator);
+  const controller = installObserver(Fabricator, context, witness => {
     const bytes = Buffer.from(JSON.stringify(witness) + "\n");
     if (bytes.length > 256 * 1024) throw new Error();
     let offset = 0;
@@ -26,5 +28,8 @@ try {
       if (count <= 0) throw new Error();
       offset += count;
     }
+  });
+  process.once("beforeExit", () => {
+    if (controller.reportBeforeExit() && !process.exitCode) process.exitCode = 1;
   });
 } catch { throw new Error("functions-deploy-observer-initialization-failed"); }

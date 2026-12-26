@@ -180,8 +180,8 @@ pinned-CLI changesets whose rejection is dropped from the vendor summary.
 Success requires one valid witness on a separate pipe, one terminal Functions-only
 JSON success object and a clean process exit. Raw CLI stdout/stderr is not echoed
 or retained by the runner. Output limits, malformed/missing evidence, signals,
-nonzero exits and even a premature exit 0 fail closed without an automatic retry,
-rollback or source-token/concurrency/retry change. The CLI's own existing debug-log
+nonzero exits and even a premature exit 0 fail closed without an automatic deployment
+retry, rollback or queue concurrency/retry change. The CLI's own existing debug-log
 behaviour is separate; keep debug logs private and out of evidence archives.
 
 Each attempt replaces the local latest-completion record with `IN_PROGRESS`
@@ -227,6 +227,59 @@ validation failing; it cannot establish what the terminal parser saw. Retain
 those historical records unchanged. These observations do not identify the
 cause of the earlier unconfirmed attempts or authorize a retry.
 A runner killed before finalization can leave `IN_PROGRESS` without diagnostics.
+
+#### Natural early exit and source-token retries
+
+The preload also observes natural process shutdown (`beforeExit`), without a
+timer or forced process exit. If no deployment plan was called it emits a scoped
+`INTERRUPTED` witness with `apply-plan-not-started-at-exit` and no endpoint rows.
+If a validated plan is still pending, it uses `apply-plan-pending-at-exit`, retains
+the planned operation kinds and marks every outcome `missing`. These are unknown
+outcomes, not confirmed endpoint failures or skips. The preload sets exit code 1
+only when no nonzero exit code is already set. It emits an interruption at most once, even if an
+unrelated shutdown listener briefly revives the process. A later settlement never
+upgrades that interruption. A completed plan followed by a stalled command keeps
+its completed witness but still fails the separate terminal-result requirement.
+Explicit `process.exit`, fatal termination, a broken witness pipe or a killed
+parent can still leave missing evidence; this hook is not a shutdown guarantee.
+
+`diagnostics.witnessState` can now be `INTERRUPTED`. It stays `UNCONFIRMED` at the
+release level, not `PARTIAL` or `PASS`. Older witnesses and completion records keep
+their existing interpretation. The Hosting gate cannot accept an interrupted
+witness even if another field says PASS or the terminal JSON says success.
+
+The same preload installs a narrow adapter for the hash-pinned CLI 15.22.3 V2
+create/update source-token scraper. The first create or update in a changeset becomes a
+token producer. If its API request fails before polling starts, the vendor queue
+may retry while the scraper is FETCHING. The unadapted producer then waits for
+its own token; polling and the outer abort cannot run, and Node can exit with a
+pending promise after all active handles drain.
+
+The adapter gives each V2 create/update its own scraper facade. Only a producer
+retry for the same still-fetching, non-aborted promise may proceed again without
+a token, just as its first attempt did. Siblings still await the original shared
+scraper. Promise replacement on expiry/reset invalidates ownership; an aborted
+promise is recorded in a shared weak set so abort/resolution races cannot confer
+ownership. Polling and abort still delegate to the original scraper. This covers
+mixed creates/updates and independent changesets. The vendor method's returned
+promise and errors remain unchanged.
+
+No installed vendor file, optimization flag, provider URL/body, queue retry code,
+retry count, backoff, concurrency, permission check or release gate is changed.
+The repair allows the vendor's already-configured retry to reach the API instead
+of waiting for itself. Such retries can therefore perform more provider work than
+the stalled path; this is not a new parent-level deployment retry and still needs
+the usual exact release approval. SourceTokenScraper, executor, throttler and
+experiment modules are additionally hash-pinned. Permanent tests use synthetic
+providers; an offline compatibility experiment also exercises the installed real
+vendor algorithms with all network access denied.
+
+This reproduces and repairs a mechanism compatible with #767's missing output;
+it does not establish that attempt's actual retry code, optimization setting or
+cause. Its original UNCONFIRMED record and sealed evidence stay unchanged. There
+is no automatic retry, receipt repair, retrospective acceptance or deployment
+authorization. Any future attempt needs a fresh proposal, exact review, genuine
+preflight and separate execution approval against the current baseline.
 
 Full-stack Hosting publication, including `--from hosting`, requires a matching
 PASS for the exact saved guard, source, build, CLI and SDK identity. It rechecks

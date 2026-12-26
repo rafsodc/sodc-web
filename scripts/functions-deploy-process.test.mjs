@@ -31,6 +31,8 @@ const mode=process.argv[2],terminal='{"status":"success","result":{}}';
 if(fs.realpathSync(process.cwd())!==fs.realpathSync(path.dirname(process.env.SODC_FUNCTIONS_DEPLOY_CONTEXT))||process.env.CLOUDSDK_CORE_DISABLE_PROMPTS!=='1'||process.argv[3]!=='--json'||process.argv[4]!=='literal argument')throw Error('incorrect child invocation');
 const complete=()=>{emitWitness();fs.writeSync(1,terminal);};
 if(mode==='complete')complete();
+else if(mode==='interrupted'){emitWitness({status:'INTERRUPTED',reason:'apply-plan-pending-at-exit',endpoints:[{id:'getSectionForUser',operation:'update',outcome:'missing'}]});process.exitCode=1;}
+else if(mode==='interrupted-not-started'){emitWitness({status:'INTERRUPTED',reason:'apply-plan-not-started-at-exit',endpoints:[]});process.exitCode=1;}
 else if(mode==='partial'){emitWitness({status:'PARTIAL',reason:'incomplete-results',endpoints:[{id:'getSectionForUser',operation:'update',outcome:'missing'}]});fs.writeSync(1,terminal);}
 else if(mode==='rejected'){emitWitness({status:'REJECTED',reason:'plan-rejected',endpoints:[]});fs.writeSync(1,terminal);}
 else if(mode==='no-witness')fs.writeSync(1,terminal);
@@ -66,6 +68,18 @@ fs.writeFileSync(path.join(process.cwd(),'finished.txt'),'finished');
   try { return await action({ root, run, context, contextPath, observerPath }); }
   finally { await rm(root, { recursive: true, force: true }); }
 }
+
+describe("interrupted deployment transport", () => {
+  it.each(["interrupted", "interrupted-not-started"])("retains %s as unknown outcomes, independently of terminal absence", async mode => fixture(async ({run}) => {
+    const result = await run(mode);
+    expect(result.status).toBe(1);
+    expect(result.completion.terminalSuccess).toBe(false);
+    expect(result.completion.witness.status).toBe("INTERRUPTED");
+    expect(result.completion.diagnostics).toMatchObject({childState: "EXIT_NONZERO", terminalState: "MISSING", witnessState: "INTERRUPTED",
+      transportCode: "functions-process-exit-failed", stdoutBytesCapped: 0, outputReadFailed: false, stderrObserved: false});
+    expect(sanitizeProcessDiagnostics(result.completion.diagnostics)).toEqual(result.completion.diagnostics);
+  }));
+});
 
 async function captureParentStreamWrites(action) {
   const stdout = [], stderr = [];
