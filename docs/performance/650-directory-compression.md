@@ -1,5 +1,10 @@
 # #650: directory callable compression assessment
 
+For the later implementation and completed offline A/B, see
+[bounded directory response compression](650-directory-response-compression.md).
+The assessment below records the earlier transport observations; it does not
+establish that compression has been deployed.
+
 This is an assessment of the existing directory transport, not an application,
 configuration or deployment change. Compression and CORS preflight address
 different parts of the wait: compression can reduce response-body transfer;

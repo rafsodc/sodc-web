@@ -75,6 +75,17 @@ acceptance evidence after release. Merging #767 is not rollout authorization.
 This is a manual operator hold: this configuration guard does not enforce the
 application's worker limit or authorize its rollout.
 
+## Directory response compression release hold (#650)
+
+A release containing the [directory compression implementation](../performance/650-directory-response-compression.md#validation-and-rollout)
+also changes the HTTP representation of eligible JSON responses from
+`getSectionForUser` and `getSectionMembersMerged`, including larger event replies
+from the bundle endpoint. Follow its Dev-first acceptance and separate
+environment-specific proposal/preflight/authorization requirements even when
+releasing Functions for another change. This manual hold adds no guard bypass or
+deployment authorization; the handlers and their verification/permission checks
+remain unchanged.
+
 ## Prepare and review
 
 An existing endpoint's changed secret bindings fail before proposals, including
