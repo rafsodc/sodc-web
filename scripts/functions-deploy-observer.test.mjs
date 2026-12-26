@@ -377,11 +377,13 @@ function retryingVendorFixture(retryCode, method) {
     };
   `;
 }
-function childFixture({ brokenFd = false, invalidContext = false, wrongExecutable = false, mode = "complete", exitCode, retryCode = 429 } = {}) {
-  const folder = mkdtempSync(path.join(tmpdir(), "sodc-observer-offline-")); temporary.push(folder);
+function childFixture({ brokenFd = false, invalidContext = false, wrongExecutable = false, mode = "complete", exitCode, retryCode = 429,
+  fixturePrefix = "sodc-observer-offline-", inspectSource = false } = {}) {
+  const folder = mkdtempSync(path.join(tmpdir(), fixturePrefix)); temporary.push(folder);
   const bin = path.join(folder, "lib/bin"), release = path.join(folder, "lib/deploy/functions/release");
   mkdirSync(bin, { recursive: true }); mkdirSync(release, { recursive: true });
   const executable = path.join(bin, "firebase.js");
+  const observationFile = path.join(folder, "observations.json");
   const retries = ["retry-create", "retry-update", "retry-siblings"].includes(mode), input = plan();
   const inventory = [{ id: "existingFn", kind: mode === "retry-create" ? "create" : "existing" }];
   if (mode === "retry-create") {
@@ -403,7 +405,7 @@ function childFixture({ brokenFd = false, invalidContext = false, wrongExecutabl
     ${exitCode === undefined ? "" : `process.exitCode = ${exitCode};`}
     ${mode === "repeat-before-exit" ? "process.once('beforeExit', () => setTimeout(() => {}, 1));" : ""}
     const {Fabricator, observations} = require('../deploy/functions/release/fabricator.js');
-    ${retries ? `process.once('beforeExit', () => require('node:fs').writeFileSync(${JSON.stringify(path.join(folder, "observations.json"))}, JSON.stringify(observations)));` : ""}
+    ${retries ? "process.once('beforeExit', () => require('node:fs').writeFileSync(process.argv[2], JSON.stringify(observations)));" : ""}
     ${mode === "revive-before-plan" ? `process.once('beforeExit', () => setImmediate(() => {
       const finish = blocked => process.stdout.write(JSON.stringify({blocked, vendorDispatches: observations.vendorDispatches}));
       try { new Fabricator().applyPlan(${JSON.stringify(input)}).then(() => finish(false), () => finish(false)); }
@@ -412,12 +414,24 @@ function childFixture({ brokenFd = false, invalidContext = false, wrongExecutabl
   const file = path.join(folder, "context.json"), checked = { ...context(inventory), cliExecutable: wrongExecutable ? path.join(folder, "wrong.js") : executable };
   writeFileSync(file, invalidContext ? "PRIVATE_INVALID_JSON" : JSON.stringify(checked), { mode: 0o600 }); chmodSync(file, 0o600);
   const preload = fileURLToPath(new URL("./functions-deploy-observer.cjs", import.meta.url));
-  const output = spawnSync(process.execPath, ["--require", preload, executable], { encoding: "utf8", timeout: 5000,
+  const output = spawnSync(process.execPath, ["--require", preload, executable, observationFile], { encoding: "utf8", timeout: 5000,
     stdio: ["ignore", "pipe", "pipe", "pipe"], env: { PATH: process.env.PATH, SODC_FUNCTIONS_DEPLOY_CONTEXT: file } });
-  if (retries) output.observations = JSON.parse(readFileSync(path.join(folder, "observations.json"), "utf8"));
+  if (retries) output.observations = JSON.parse(readFileSync(observationFile, "utf8"));
+  if (inspectSource) output.fixtureSource = readFileSync(executable, "utf8");
   return output;
 }
 describe("CommonJS preload offline transport", () => {
+  it("passes unusual observation paths as data without embedding them in generated code", () => {
+    const {fixtureSource, ...result} = childFixture({mode: "retry-siblings", fixturePrefix: "sodc-observer-\"'`\\\n\u2028\u2029-", inspectSource: true});
+    const checked = context([{id: "existingFn", kind: "existing"}, {id: "siblingFn", kind: "existing"}]);
+    expect(result.error).toBeUndefined(); expect(result.signal).toBeNull(); expect(result.status).toBe(0);
+    expect(result.stderr).toBe(""); expect(JSON.parse(result.stdout)).toEqual({status: "success", result: {}});
+    expect(validateWitness(JSON.parse(result.output[3]), checked)).toEqual(witness(checked));
+    expect(result.observations).toEqual({providerCalls: 3, originalTokenCalls: 2, retryCodes: [429], tokenPresence: [false, true]});
+    // This output destination is runtime data, never a generated JS literal.
+    expect(fixtureSource).not.toContain("observations.json");
+    expect(JSON.stringify(result)).not.toContain("PRIVATE_");
+  });
   it.each([false, true])("blocks a revived process from dispatching after a no-plan report, broken fd3: %s", brokenFd => {
     const result = childFixture({mode: "revive-before-plan", brokenFd});
     expect(result.error).toBeUndefined(); expect(result.signal).toBeNull(); expect(result.status).toBe(1);
