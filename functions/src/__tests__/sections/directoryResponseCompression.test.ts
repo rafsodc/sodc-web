@@ -58,14 +58,22 @@ describe("bounded directory compression", () => {
   it.each([0, 1023, 1024 * 1024 + 1])("passes %i bytes through without compressing or adding Vary", length => {
     const current = fixture(), body = length === 0 ? Buffer.alloc(0) : jsonBytes(length);
     current.run((_request, response) => response.end(body));
-    expect(current.originalEnd).toHaveBeenCalledExactlyOnceWith(body); expect(gzip).not.toHaveBeenCalled(); expect(current.response.vary).not.toHaveBeenCalled();
+    // The passthrough contract forwards the original object. Avoid formatting a
+    // one-megabyte Buffer in a spy matcher just to establish that identity.
+    expect(current.originalEnd.mock.calls.length).toBe(1);
+    expect(current.originalEnd.mock.calls[0].length).toBe(1);
+    expect(Object.is(current.originalEnd.mock.calls[0][0], body)).toBe(true);
+    expect(gzip).not.toHaveBeenCalled(); expect(current.response.vary).not.toHaveBeenCalled();
   });
   it("does not allocate a duplicate of an oversized string", () => {
     const current = fixture(), body = "x".repeat(1024 * 1024 + 1), from = vi.spyOn(Buffer, "from");
     let converted: boolean;
     try {current.run((_request, response) => response.end(body)); converted = from.mock.calls.some(args => args[0] === body);}
     finally {from.mockRestore();}
-    expect(converted).toBe(false); expect(gzip).not.toHaveBeenCalled(); expect(current.originalEnd).toHaveBeenCalledExactlyOnceWith(body);
+    expect(converted).toBe(false); expect(gzip).not.toHaveBeenCalled();
+    expect(current.originalEnd.mock.calls.length).toBe(1);
+    expect(current.originalEnd.mock.calls[0].length).toBe(1);
+    expect(Object.is(current.originalEnd.mock.calls[0][0], body)).toBe(true);
   });
   it.each(["utf8", "utf16le"] as const)("preserves string byte encoding and the three-argument callback (%s)", encoding => {
     const current = fixture(), body = "é😀".repeat(400), callback = vi.fn();
