@@ -238,7 +238,9 @@ the planned operation kinds and marks every outcome `missing`. These are unknown
 outcomes, not confirmed endpoint failures or skips. The preload sets exit code 1
 only when no nonzero exit code is already set. It emits an interruption at most once, even if an
 unrelated shutdown listener briefly revives the process. A later settlement never
-upgrades that interruption. A completed plan followed by a stalled command keeps
+upgrades that interruption, and any new plan invocation is refused before
+validation or vendor dispatch. This keeps a no-plan observation true after revival,
+including when the witness pipe was unavailable. A completed plan followed by a stalled command keeps
 its completed witness but still fails the separate terminal-result requirement.
 Explicit `process.exit`, fatal termination, a broken witness pipe or a killed
 parent can still leave missing evidence; this hook is not a shutdown guarantee.
@@ -270,9 +272,19 @@ The repair allows the vendor's already-configured retry to reach the API instead
 of waiting for itself. Such retries can therefore perform more provider work than
 the stalled path; this is not a new parent-level deployment retry and still needs
 the usual exact release approval. SourceTokenScraper, executor, throttler and
-experiment modules are additionally hash-pinned. Permanent tests use synthetic
+experiment modules, along with the queue and operation poller, are additionally
+hash-pinned. Permanent tests use synthetic
 providers; an offline compatibility experiment also exercises the installed real
 vendor algorithms with all network access denied.
+
+This does not repair every possible vendor stall. In the pinned throttler,
+`onTaskFailed` does not start the next queued task after retry exhaustion. If all
+active slots are lost while work remains queued, the plan can still remain
+pending; natural shutdown reports INTERRUPTED rather than success. Queue retry
+settings are unchanged. Successful source-token retries can also take longer
+than the old prematurely exiting path, because siblings now wait for the producer
+to finish its existing retries. Neither limit justifies an automatic deployment
+retry or a changed completion verdict.
 
 This reproduces and repairs a mechanism compatible with #767's missing output;
 it does not establish that attempt's actual retry code, optimization setting or

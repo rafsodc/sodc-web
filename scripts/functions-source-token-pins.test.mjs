@@ -6,7 +6,7 @@ import { loadPinnedCli } from "./functions-config-guard.mjs";
 import { bytesDigest } from "./functions-config-guard-lib.mjs";
 
 const dependencies = ["lib/deploy/functions/release/sourceTokenScraper.js", "lib/deploy/functions/release/executor.js",
-  "lib/throttler/throttler.js", "lib/experiments.js"];
+  "lib/throttler/throttler.js", "lib/experiments.js", "lib/throttler/queue.js", "lib/operation-poller.js"];
 const temporary = [];
 afterEach(async () => { await Promise.all(temporary.splice(0).map(folder => rm(folder, {recursive: true, force: true}))); });
 

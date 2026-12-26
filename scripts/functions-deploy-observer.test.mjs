@@ -212,6 +212,26 @@ describe("Fabricator pass-through and coverage", () => {
 });
 
 describe("process-exit lifecycle observation", () => {
+  it("refuses a late plan without inspecting it after a no-plan interruption", () => {
+    const current = fixture(), inspect = vi.fn(() => {throw new Error("PRIVATE_LATE_PLAN");});
+    const input = new Proxy({}, {ownKeys: inspect});
+    current.controller.reportBeforeExit();
+    expect(() => current.instance.applyPlan(input)).toThrow("functions-deploy-observer-interrupted");
+    expect(inspect).not.toHaveBeenCalled(); expect(current.original).not.toHaveBeenCalled();
+    expect(current.records).toEqual([witness(context(), {status: "INTERRUPTED", reason: "apply-plan-not-started-at-exit", endpoints: []})]);
+  });
+  it.each([false, true])("refuses dispatch after interruption with a previously started plan: %s", started => {
+    const pending = new Promise(() => {}), current = fixture(() => pending);
+    if (started) current.instance.applyPlan(plan());
+    expect(current.controller.reportBeforeExit()).toBe(true);
+    const before = structuredClone(current.records);
+    expect(() => current.instance.applyPlan(plan())).toThrow("functions-deploy-observer-interrupted");
+    expect(current.original).toHaveBeenCalledTimes(started ? 1 : 0);
+    expect(current.records).toEqual(before);
+    expect(current.records).toHaveLength(1);
+    expect(current.records[0]).toMatchObject({status: "INTERRUPTED",
+      reason: started ? "apply-plan-pending-at-exit" : "apply-plan-not-started-at-exit"});
+  });
   it("reports no plan without inventing intended operations or dispatch", () => {
     const current = fixture();
     expect(Object.isFrozen(current.controller)).toBe(true);
@@ -375,16 +395,20 @@ function childFixture({ brokenFd = false, invalidContext = false, wrongExecutabl
   const action = ["pending", "repeat-before-exit"].includes(mode) ? "return new Promise(() => {});" :
     mode === "delayed" ? `return new Promise(resolve => setTimeout(() => resolve(${result}), 20));` :
       mode === "partial" ? "return Promise.resolve({results: []});" : `return Promise.resolve(${result});`;
-  writeFileSync(path.join(release, "fabricator.js"), retries ? retryingVendorFixture(retryCode, mode === "retry-create" ? "createV2Function" : "updateV2Function") : `exports.Fabricator = class {
+  writeFileSync(path.join(release, "fabricator.js"), retries ? retryingVendorFixture(retryCode, mode === "retry-create" ? "createV2Function" : "updateV2Function") : `exports.observations = {vendorDispatches: 0}; exports.Fabricator = class {
     createV2Function() {} updateV2Function() {}
-    applyPlan(plan) { ${action} }
+    applyPlan(plan) { exports.observations.vendorDispatches++; ${action} }
   };\n`);
   writeFileSync(executable, `${brokenFd ? "require('node:fs').closeSync(3);" : ""}
     ${exitCode === undefined ? "" : `process.exitCode = ${exitCode};`}
     ${mode === "repeat-before-exit" ? "process.once('beforeExit', () => setTimeout(() => {}, 1));" : ""}
     const {Fabricator, observations} = require('../deploy/functions/release/fabricator.js');
     ${retries ? `process.once('beforeExit', () => require('node:fs').writeFileSync(${JSON.stringify(path.join(folder, "observations.json"))}, JSON.stringify(observations)));` : ""}
-    ${mode === "no-plan" ? "" : `new Fabricator().applyPlan(${JSON.stringify(input)})${mode === "pending-after-plan" ? ".then(() => new Promise(() => {}))" : ""}.then(() => process.stdout.write(JSON.stringify({status:'success',result:{}})));`}\n`);
+    ${mode === "revive-before-plan" ? `process.once('beforeExit', () => setImmediate(() => {
+      const finish = blocked => process.stdout.write(JSON.stringify({blocked, vendorDispatches: observations.vendorDispatches}));
+      try { new Fabricator().applyPlan(${JSON.stringify(input)}).then(() => finish(false), () => finish(false)); }
+      catch (error) { finish(error.message === 'functions-deploy-observer-interrupted'); }
+    }));` : mode === "no-plan" ? "" : `new Fabricator().applyPlan(${JSON.stringify(input)})${mode === "pending-after-plan" ? ".then(() => new Promise(() => {}))" : ""}.then(() => process.stdout.write(JSON.stringify({status:'success',result:{}})));`}\n`);
   const file = path.join(folder, "context.json"), checked = { ...context(inventory), cliExecutable: wrongExecutable ? path.join(folder, "wrong.js") : executable };
   writeFileSync(file, invalidContext ? "PRIVATE_INVALID_JSON" : JSON.stringify(checked), { mode: 0o600 }); chmodSync(file, 0o600);
   const preload = fileURLToPath(new URL("./functions-deploy-observer.cjs", import.meta.url));
@@ -394,6 +418,15 @@ function childFixture({ brokenFd = false, invalidContext = false, wrongExecutabl
   return output;
 }
 describe("CommonJS preload offline transport", () => {
+  it.each([false, true])("blocks a revived process from dispatching after a no-plan report, broken fd3: %s", brokenFd => {
+    const result = childFixture({mode: "revive-before-plan", brokenFd});
+    expect(result.error).toBeUndefined(); expect(result.signal).toBeNull(); expect(result.status).toBe(1);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toEqual({blocked: true, vendorDispatches: 0});
+    if (brokenFd) expect(result.output[3]).toBe("");
+    else expect(validateWitness(JSON.parse(result.output[3]), context())).toEqual(witness(context(), {
+      status: "INTERRUPTED", reason: "apply-plan-not-started-at-exit", endpoints: []}));
+  });
   it("emits one newline-delimited sanitized witness only on fd3", () => {
     const result = childFixture(); expect(result.status).toBe(0); expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout)).toEqual({ status: "success", result: {} });

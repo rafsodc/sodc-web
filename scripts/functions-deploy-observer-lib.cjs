@@ -106,6 +106,9 @@ function installObserver(Fabricator, context, emit) {
     } catch { /* A missing witness makes the parent unconfirmed; never change vendor dispatch. */ }
   };
   Fabricator.prototype.applyPlan = function (...args) {
+    // A shutdown observation is final, even if another listener revives Node.
+    // Refuse new work before validation/dispatch so a no-plan report stays true.
+    if (interruptionObserved) fail("functions-deploy-observer-interrupted");
     if (invoked) { publish("REJECTED", "multiple-plans", []); fail("functions-deploy-observer-multiple-plans"); }
     invoked = true;
     let operations;

@@ -20,7 +20,9 @@
     "lib/deploy/functions/release/sourceTokenScraper.js": "bebc582fb5757419f1cc31e4523a7a742dd4283f0ef5832efb4d45c3c372576f",
     "lib/deploy/functions/release/executor.js": "3034df0435365085569c237bf89ecb32147f6222e881bef436807822a8c3ea61",
     "lib/throttler/throttler.js": "da97a343d07590473cf89a2e5b5d6d78711e7c6e46f14fb4b4ba25ecabce2135",
-    "lib/experiments.js": "984db54b3831e61291d6ad8e372d9f08d0d9ad450b66403725aa45edd96fd06e"
+    "lib/experiments.js": "984db54b3831e61291d6ad8e372d9f08d0d9ad450b66403725aa45edd96fd06e",
+    "lib/throttler/queue.js": "e5a15488ea31f0f1e36bc8beb2bec3a64b8cc73a198e7ff82ca9d7db08cc5151",
+    "lib/operation-poller.js": "dd3262dd865edcf5c5c5c9eebd99d327be19abf681b5fbc659a337f4fa058771"
   },
   "appBaseUrls": {
     "dev": "https://sodc-web.web.app",
