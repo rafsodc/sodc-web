@@ -7,6 +7,15 @@ export { deleteMyAccount } from "./selfAccountDeletion";
 export * from "./users";
 export { getNewMemberReportOptions, getNewMembersReport } from "./newMembersReport";
 export * from "./membershipStatus";
+import {
+  getSectionForUser as sectionForUserCallable,
+  getSectionMembersMerged as sectionMembersMergedCallable,
+} from "./sections";
+import { withDirectoryResponseCompression } from "./directoryResponseCompression";
+
+// Keep callable handlers and SDK metadata intact; compress only their HTTP replies.
+export const getSectionForUser = withDirectoryResponseCompression(sectionForUserCallable);
+export const getSectionMembersMerged = withDirectoryResponseCompression(sectionMembersMergedCallable);
 export * from "./sections";
 export * from "./eventAttendees";
 export * from "./bookings";
