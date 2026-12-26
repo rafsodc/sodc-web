@@ -32,6 +32,18 @@ async function fixture() {
 }
 
 describe("Functions CLI completion and full Hosting resume", () => {
+  it.each(["apply-plan-not-started-at-exit", "apply-plan-pending-at-exit"])("keeps %s unconfirmed and blocks Hosting even with a forged PASS label", async reason => {
+    const f = await fixture();
+    const witness = {...f.witness, status: "INTERRUPTED", reason,
+      endpoints: reason === "apply-plan-not-started-at-exit" ? [] : [{id: "existing", operation: "update", outcome: "missing"}]};
+    const result = {status: 0, completion: {witness, terminalSuccess: true, code: null}};
+    expect(completionObservation(result, f.context).witness).toEqual(witness);
+    expect(() => assertDeploymentCompleted(result, f.context)).toThrow("functions-completion-unconfirmed");
+    expect(() => assertDeploymentCompleted({...result, status: 1}, f.context)).toThrow("functions-command-failed");
+    await writeCompletion(f.root, "dev", {...f.proof, witness});
+    await expect(verifyFunctionsCompletionBeforeHosting(f.root, "dev", {verifyInputs: f.verifyInputs})).rejects.toThrow("functions-completion-unconfirmed");
+    expect(f.verifyInputs).not.toHaveBeenCalled();
+  });
   it.each([undefined, {status: 0}, {completion: {terminalSuccess: "PRIVATE_NOT_A_BOOLEAN"}}])("does not invent a terminal result when an adapter supplies none", async result => {
     const f = await fixture(), observation = completionObservation(result, f.context);
     expect(observation).toEqual({diagnostics: unavailableProcessDiagnostics()});
