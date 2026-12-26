@@ -85,10 +85,18 @@ The constrained profile used 150 ms latency, 200,000 download bytes/s,
 93,750 upload bytes/s and 4× browser CPU slowdown. Backend Node CPU was not
 throttled. Across read/device/profile cells, median encoding-thread CPU was
 0.262–1.313 ms per response, median encoding wall time 0.282–1.468 ms, and the
-largest observed encoding-thread interval was 1.568 ms. Synchronous compression
-blocks the service event loop during that wall interval. Full readiness includes
+largest observed encoding-thread CPU interval was 1.568 ms. The largest observed
+synchronous encoding wall interval was 1.958 ms; wall time is the interval for
+which compression blocks the service event loop. Full readiness includes
 browser decompression and SDK parsing; the narrow CPU counters do not isolate
 browser decompression or measure the whole request's CPU.
+
+Those measurements used approximately 64 KB responses, not bodies at the upper
+size limit. During independent review, a 1 MiB incompressible body took about
+14–15 ms to compress on the reviewer's Mac. That separate host observation was
+not rerun or pooled with this cohort and is not a Cloud Run bound. The 1 MiB
+input cap bounds work, not latency; a larger or less compressible eligible body
+can block the event loop substantially longer than the synthetic roster did.
 
 Both experimental arms included common metadata scans and observation/startup
 work. The shipped helper omits that instrumentation and uses Express methods
@@ -121,12 +129,38 @@ The Functions suite discovers the new tests without workflow changes:
   failure drainage, SSE and non-MEMBERS bundle replies.
 - `directoryResponseCompressionExports.test.ts`: actual application entry,
   exactly two wrapped section exports, complete descriptor preservation and the
-  85-endpoint inventory, with network and secret-payload reads forbidden.
+  85-endpoint inventory, plus native HTTP identity/gzip requests through both
+  actual index exports, with external networking and secret-payload reads forbidden.
+
+SDK manifests are semantically equal after parsing or canonical comparison:
+all 85 endpoint definitions, parameters and required APIs match. Explicit index
+exports can change raw JSON key order; byte-for-byte manifest JSON or its
+unsorted hash is not the equality claim. The configuration guard canonicalizes
+keys before hashing.
 
 Synthetic token verifiers preserve the SDK's token-dispatch paths; they are not
 proof of cryptographic token validity. The local callable declarations do not
 enforce App Check; missing/invalid App Check behavior remains unchanged. Existing
 entry-guard AST contracts, concurrency tests and dependency probes are unchanged.
+
+## Correction to the historical CI-timeout explanation
+
+The initial PR coverage run timed out a one-megabyte passthrough assertion at its
+unchanged five-second budget. The first explanation over-attributed the cost to
+diagnostic formatting and listing Buffer keys. Independent reviewer profiling
+found that Vitest's deep iterable equality dominated: approximately one second
+on that Mac, versus roughly 14–27 ms for formatting and 14–34 ms for listing
+keys. These are separate host observations, not an exact decomposition or a
+reproduction of the historical five-second timeout.
+
+The revised checks avoid both deep comparison and formatting. They assert one
+call, one argument and exact original-object identity, while retaining byte
+bounds, no-gzip, no-Vary and no duplicate oversized-string allocation checks.
+No timeout or runtime code was changed. Historical failed CI and the sealed
+archive's original explanation remain unchanged; this section corrects that
+explanation. Multibyte string boundary cases also distinguish byte count from
+character count. The repeated-end unit case isolates a redundant defense using
+a mock response; real HTTP headers and end behavior provide additional protection.
 
 ## Validation and rollout
 

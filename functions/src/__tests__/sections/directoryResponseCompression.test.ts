@@ -58,8 +58,8 @@ describe("bounded directory compression", () => {
   it.each([0, 1023, 1024 * 1024 + 1])("passes %i bytes through without compressing or adding Vary", length => {
     const current = fixture(), body = length === 0 ? Buffer.alloc(0) : jsonBytes(length);
     current.run((_request, response) => response.end(body));
-    // The passthrough contract forwards the original object. Avoid formatting a
-    // one-megabyte Buffer in a spy matcher just to establish that identity.
+    // The passthrough contract forwards the original object. Avoid deep-comparing
+    // or formatting a one-megabyte Buffer just to establish that identity.
     expect(current.originalEnd.mock.calls.length).toBe(1);
     expect(current.originalEnd.mock.calls[0].length).toBe(1);
     expect(Object.is(current.originalEnd.mock.calls[0][0], body)).toBe(true);
@@ -74,6 +74,27 @@ describe("bounded directory compression", () => {
     expect(current.originalEnd.mock.calls.length).toBe(1);
     expect(current.originalEnd.mock.calls[0].length).toBe(1);
     expect(Object.is(current.originalEnd.mock.calls[0][0], body)).toBe(true);
+  });
+  it.each([
+    {bytes: 1022, compressed: false}, {bytes: 1024, compressed: true}, {bytes: 1026, compressed: true},
+    {bytes: 1024 * 1024, compressed: true}, {bytes: 1024 * 1024 + 2, compressed: false},
+  ])("uses UTF-8 bytes rather than character count at the $bytes-byte string boundary", ({bytes, compressed}) => {
+    const current = fixture(), body = `"${"é".repeat((bytes - 2) / 2)}"`, expected = Buffer.from(body, "utf8");
+    expect(expected.length).toBe(bytes); expect(body.length).toBeLessThan(bytes);
+    current.run((_request, response) => response.end(body));
+    expect(current.originalEnd.mock.calls.length).toBe(1);
+    if (compressed) {
+      expect(gzip).toHaveBeenCalledOnce();
+      const encoded = current.originalEnd.mock.calls[0][0] as Buffer;
+      expect(gunzipSync(encoded).equals(expected)).toBe(true);
+      expect(current.headers["content-encoding"]).toBe("gzip");
+      expect(Number(current.headers["content-length"])).toBe(encoded.length);
+    } else {
+      expect(current.originalEnd.mock.calls[0].length).toBe(1);
+      expect(Object.is(current.originalEnd.mock.calls[0][0], body)).toBe(true);
+      expect(gzip).not.toHaveBeenCalled(); expect(current.response.vary).not.toHaveBeenCalled();
+      expect(current.headers["content-encoding"]).toBeUndefined();
+    }
   });
   it.each(["utf8", "utf16le"] as const)("preserves string byte encoding and the three-argument callback (%s)", encoding => {
     const current = fixture(), body = "é😀".repeat(400), callback = vi.fn();
@@ -101,11 +122,17 @@ describe("bounded directory compression", () => {
     expect(current.originalEnd).toHaveBeenCalledExactlyOnceWith(large); expect(current.headers["content-length"]).toBe(String(large.length));
     expect(current.headers["content-encoding"]).toBeUndefined(); expect(current.response.statusCode).toBe(200);
   });
-  it("does not reinterpret repeated end calls or replace an end return value", () => {
+  it("does not reinterpret a later gzip-eligible end call or replace an end return value", () => {
     const current = fixture(); let first: unknown, second: unknown;
-    current.run((_request, response) => {first = response.end(large); second = response.end(small);});
-    expect(first).toBe(current.response); expect(second).toBe(current.response); expect(gzip).toHaveBeenCalledOnce();
-    expect(current.originalEnd.mock.calls[1]).toEqual([small]);
+    // The first body adds no encoding header, so that separate guard cannot
+    // hide an accidental second compression attempt on the eligible body.
+    current.run((_request, response) => {first = response.end(small); second = response.end(large);});
+    expect(first).toBe(current.response); expect(second).toBe(current.response);
+    expect(current.originalEnd.mock.calls.length).toBe(2);
+    expect(current.originalEnd.mock.calls[0].length).toBe(1); expect(current.originalEnd.mock.calls[1].length).toBe(1);
+    expect(Object.is(current.originalEnd.mock.calls[0][0], small)).toBe(true);
+    expect(Object.is(current.originalEnd.mock.calls[1][0], large)).toBe(true);
+    expect(gzip).not.toHaveBeenCalled(); expect(current.request.acceptsEncodings).not.toHaveBeenCalled();
   });
   it("preserves callback-only and unsupported-body end overloads", () => {
     const empty = fixture(), callback = vi.fn(); empty.run((_request, response) => response.end(callback));
