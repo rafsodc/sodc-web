@@ -187,6 +187,10 @@ describe("explicit authoritative refresh with mounted readers and application re
 
       act(() => { ctx.hook!.unmount(); });
       readerUnmounted = true;
+      // TanStack's consumed-signal cancellation reverts to idle synchronously.
+      // Assert that boundary before awaiting the promise: without early binding,
+      // it remains paused and must fail here rather than exhaust the test budget.
+      expect(ctx.client.getQueryState(ctx.key)?.fetchStatus).toBe("idle");
       await expect(pending).resolves.toBeInstanceOf(DataConnectReadSupersededError);
       expect(ctx.client.getQueryCache().find({queryKey: ctx.key})?.getObserversCount()).toBe(0);
       expect(ctx.client.getQueryState(ctx.key)?.fetchStatus).toBe("idle");
@@ -208,6 +212,9 @@ describe("explicit authoritative refresh with mounted readers and application re
     } finally {
       if (!readerUnmounted) act(() => { ctx.hook!.unmount(); });
       for (const attempt of ctx.attempts) attempt.resolve(response("new owner title"));
+      // A failed cancellation assertion must still settle a mutant's paused read
+      // before cleanup awaits it, while the application remains offline.
+      await ctx.client.cancelQueries({queryKey: ctx.key, exact: true});
       await pending;
       await later;
       ctx.client.unmount();

@@ -30,6 +30,11 @@ discard its draft, close its dialog or navigate. A replacement editor keeps its
 own unsaved draft. Releasing the original editor's busy state after an authority
 change does not acknowledge the save; read-only recovery still needs current
 authorization.
+Save/recovery list reads publish local data or errors only while their editor
+still owns the continuation. They use the editor's busy state, so retiring an
+editor cannot leave its global list spinner behind. Changing the editor query
+route clears its old error; a recovery attempted while reads are blocked shows
+reload guidance without reading, acknowledging the receipt or discarding a draft.
 
 Follow-up reads remain outside the one-shot mutation journal. A failed read does
 not turn a confirmed save into an uncertain write or replay it. The existing
