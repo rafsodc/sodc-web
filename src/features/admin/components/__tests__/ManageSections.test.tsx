@@ -5,6 +5,9 @@ import { MemoryRouter } from "react-router-dom";
 import { executeMutation, executeQuery } from "firebase/data-connect";
 import { render, screen } from "../../../../test-utils";
 import ManageSections from "../ManageSections";
+import { getSectionsForUserRef } from "@dataconnect/generated";
+import { dataConnect } from "../../../../config/firebase";
+import { dataConnectQueryOptions } from "../../../../shared/query/authoritativeDataConnect";
 
 vi.mock("firebase/data-connect", () => ({
   executeQuery: vi.fn(),
@@ -22,6 +25,7 @@ vi.mock("@dataconnect/generated", async (importOriginal) => {
     ...actual,
     listSectionsRef: vi.fn(() => ({ kind: "list-sections" })),
     listUserGroupsRef: vi.fn(() => ({ kind: "list-user-groups" })),
+    getSectionsForUserRef: vi.fn(dc => ({ dataConnect: dc, name: "GetSectionsForUser" })),
     createSectionRef: vi.fn((_dc: unknown, vars: unknown) => ({ kind: "create-section", vars })),
     updateSectionRef: vi.fn(),
     deleteSectionRef: vi.fn(),
@@ -61,11 +65,10 @@ let navigationLabel = "Old navigation";
 
 function NavigationProbe() {
   const query = useQuery({
-    queryKey: ["GetSectionsForUser"],
-    queryFn: async () => navigationLabel,
+    ...dataConnectQueryOptions(getSectionsForUserRef(dataConnect)),
     staleTime: Number.POSITIVE_INFINITY,
   });
-  return <div>Navigation: {query.data ?? "Loading"}</div>;
+  return <div>Navigation: {String(query.data ?? "Loading")}</div>;
 }
 
 describe("ManageSections", () => {
@@ -74,6 +77,8 @@ describe("ManageSections", () => {
     created = false;
     navigationLabel = "Old navigation";
     vi.mocked(executeQuery).mockImplementation((ref: unknown) => {
+      if ((ref as { name?: string }).name === "GetSectionsForUser")
+        return Promise.resolve({ data: navigationLabel }) as never;
       const kind = (ref as { kind: string }).kind;
       if (kind === "list-user-groups") return Promise.resolve({ data: { userGroups: [] } }) as never;
       if (kind === "list-sections") {

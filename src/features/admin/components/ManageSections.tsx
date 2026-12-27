@@ -52,6 +52,8 @@ import type {
 import { reportError, toAdminUserFacingError } from "../../../shared/errors";
 import { useQueryClient } from "@tanstack/react-query";
 import { invalidateSectionsForUser } from "../../../shared/query/invalidation";
+import { captureSectionSaveRefresh, refreshSavedSection, type SectionSaveRefresh } from "../../../shared/query/sectionSaveRefresh";
+import { authorizationReadEpoch, privateReadsBlocked } from "../../../shared/auth/authorizationUpdate";
 
 interface ManageSectionsProps {
   onBack: () => void;
@@ -96,7 +98,7 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
         description: "",
       },
     );
-  const configurationWrite = useSessionMutation<unknown>(
+  const configurationWrite = useSessionMutation<SectionSaveRefresh>(
     `section-config-write:${normalizedResourceId(configurationId)}`,
   );
   const [configurationReview, setConfigurationReview] = useState<{
@@ -402,10 +404,15 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
     }
 
     const token = editorSaveGuard.start();
+    const session = captureSession();
+    const epoch = authorizationReadEpoch();
+    const currentEditor = () => editorSaveGuard.isCurrent(token) && isSessionCurrent(session) &&
+      !isPrivateSessionSuspended(session) && !privateReadsBlocked(session) && epoch === authorizationReadEpoch();
     setSubmitting(true);
     setError(null);
     try {
-      await configurationWrite.runOnce(async () => {
+      const saved = await configurationWrite.runOnce(async () => {
+        const refresh = captureSectionSaveRefresh(queryClient, dataConnect);
         if (editingSection) {
           // Update existing section
           const ref = updateSectionRef(dataConnect, {
@@ -423,26 +430,29 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
           });
           await executeDataConnectMutation(ref);
         }
+        return refresh;
       });
-      if (!editorSaveGuard.isCurrent(token)) return;
-      const [latestSections] = await Promise.all([
-        fetchSections(),
-        invalidateSectionsForUser(queryClient),
-      ]);
-      if (!editorSaveGuard.isCurrent(token) || latestSections === null) return;
+      // Shared data outlives this editor. Keep fallible reads outside runOnce so
+      // a refresh failure cannot turn a confirmed write into an uncertain save.
+      await refreshSavedSection(saved);
+      if (!currentEditor()) return;
+      const latestSections = await fetchSections();
+      if (!currentEditor() || latestSections === null) return;
       configurationWrite.acknowledge();
       discardConfigurationDraft();
       setDialogOpen(false);
       navigate("/admin/sections");
       showSuccess(`Section ${editingSection ? "updated" : "created"}`);
     } catch (caught) {
-      if (!editorSaveGuard.isCurrent(token)) return;
+      if (!currentEditor()) return;
       reportError("admin.sections.save", caught, {
         editing: Boolean(editingSection),
       });
       setError(toAdminUserFacingError(caught, "sections").message);
     } finally {
-      if (editorSaveGuard.isCurrent(token)) setSubmitting(false);
+      // Releasing this editor's busy state is safe after an authority change;
+      // the saved receipt still requires explicit, freshly authorized recovery.
+      if (editorSaveGuard.isCurrent(token) && isSessionCurrent(session)) setSubmitting(false);
     }
   };
 
