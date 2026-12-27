@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { deleteApp, initializeApp, type FirebaseApp } from "firebase/app";
 import { getDataConnect, type DataConnect } from "firebase/data-connect";
 import { MembershipStatus, SectionType, SectionUserGroupPurpose, type GetSectionsForUserData } from "@dataconnect/generated";
@@ -12,7 +12,7 @@ import MemberWelcomePage from "../../../welcome/components/MemberWelcomePage";
 import { SideNavContent } from "../../../../shared/components/AppSideNav";
 import { buildNavigationLinks } from "../../../../shared/navigation/buildNavigationLinks";
 import { memberEventPath, normalizedResourceId, sectionPath } from "../../../../shared/navigation/sectionRoutes";
-import { useGetSectionsForUser } from "../../../../shared/query/authoritativeHooks";
+import { useGetSectionsForUser, useListSections } from "../../../../shared/query/authoritativeHooks";
 import { invalidateSectionsForUser } from "../../../../shared/query/invalidation";
 import { getFreshSectionEventSummaries, SECTION_EVENT_SUMMARIES_KEY } from "../../../../shared/query/sectionEventSummaryCache";
 import { getSectionEventsForUser } from "../../../../shared/utils/firebaseFunctions";
@@ -22,6 +22,7 @@ import { useSessionDraft } from "../../../../shared/hooks/useSessionDraft";
 import { beginAuthorizationUpdate, privateReadsBlocked, resumeAuthorizationReads } from "../../../../shared/auth/authorizationUpdate";
 import * as dataConnectExecution from "../../../../shared/query/dataConnectExecution";
 import * as sectionSaveRefresh from "../../../../shared/query/sectionSaveRefresh";
+import * as adminErrors from "../../../../shared/errors";
 
 // Exercise the installed SDK cache, authoritative hooks and actual Home/navigation
 // consumers. Only Data Connect's network transport and the event callable reply
@@ -38,6 +39,7 @@ vi.mock("../../../../shared/utils/firebaseFunctions", () => ({ getSectionEventsF
 
 const SECTION_ID = "11111111-1111-4111-8111-111111111111";
 const EVENT_ID = "22222222-2222-4222-8222-222222222222";
+const CREATED_SECTION_ID = "44444444-4444-4444-8444-444444444444";
 const BEFORE_NAME = "Original event section";
 const SAVED_NAME = "Saved event section";
 const EVENT_TITLE = "Synthetic upcoming event";
@@ -52,9 +54,15 @@ let navigateFrame: ReturnType<typeof useNavigate>;
 let nextApp = 0;
 let holdSave: boolean;
 let failingRead: string | null;
+let heldRead: string | null;
+let observeAdministrativeList: boolean;
 let settleSave: (() => void) | undefined;
+let rejectSave: ((error: Error) => void) | undefined;
 let pendingTransport: Promise<unknown> | undefined;
 let section: { id: string; name: string; type: SectionType; description: string; createdAt: string; updatedAt: string };
+let createdSection: typeof section | undefined;
+const pendingReads: { name: string; promise: Promise<void>; release: () => void }[] = [];
+const pauseSubscriptions = new Set<() => void>();
 const clients = new Set<QueryClient>();
 const owners = new Set<ReturnType<typeof createSessionLifecycle>>();
 const authorityUpdates: ReturnType<typeof beginAuthorizationUpdate>[] = [];
@@ -84,6 +92,15 @@ function SaveReceiptObserver() {
   return <output aria-label="Section save receipt">{receipt.status}</output>;
 }
 
+function CachedAdministrativeSections() {
+  const { data } = useListSections(context.dc);
+  const receipt = useSessionMutation("section-config-write:new");
+  return <aside aria-label="Cached administration sections">
+    <output aria-label="Create section save receipt">{receipt.status}</output>
+    <ul>{data?.sections.map(row => <li key={row.id}>{row.name}</li>)}</ul>
+  </aside>;
+}
+
 function ReplacementDraftProbe() {
   const [draft, setDraft] = useSessionDraft("section-configuration:new", { name: "" });
   return <input aria-label="Replacement session draft" value={draft.name} onChange={event => setDraft({ name: event.target.value })} />;
@@ -100,6 +117,8 @@ function MemberFrame() {
       <SideNavContent sections={links.sections} adminLinks={links.admin} pathname={location.pathname} />
     </nav>
     <SaveReceiptObserver />
+    <output aria-label="Current route">{location.pathname + location.search}</output>
+    {observeAdministrativeList && <CachedAdministrativeSections />}
     <Routes>
       <Route path="/" element={<main aria-label="Member Home">
         <MemberWelcomePage userData={null} userEmail="synthetic@example.invalid" sectionsData={data} />
@@ -112,14 +131,20 @@ function MemberFrame() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  onlineManager.setOnline(true);
   vi.stubGlobal("fetch", unexpectedFetch);
   vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(unexpectedXhrSend);
   holdSave = false;
   failingRead = null;
+  heldRead = null;
+  observeAdministrativeList = false;
+  createdSection = undefined;
+  pendingReads.length = 0;
   clients.clear();
   owners.clear();
   authorityUpdates.length = 0;
   settleSave = undefined;
+  rejectSave = undefined;
   pendingTransport = undefined;
   section = {
     id: SECTION_ID, name: BEFORE_NAME, type: SectionType.EVENTS,
@@ -135,25 +160,38 @@ beforeEach(() => {
   context.dc = getDataConnect(app, { service: "offline", connector: "offline", location: "europe-west2" });
   read.mockImplementation(async (name: string) => {
     if (name === failingRead) throw new Error("Synthetic section read unavailable");
+    if (name === heldRead) {
+      let release!: () => void;
+      const promise = new Promise<void>(resolve => { release = resolve; });
+      pendingReads.push({ name, promise, release });
+      await promise;
+    }
     let data: unknown;
     switch (name) {
       case "GetSectionsForUser": data = accessibleSections(); break;
-      case "ListSections": data = { sections: [section] }; break;
+      case "ListSections": data = { sections: [section, ...(createdSection ? [createdSection] : [])] }; break;
       case "ListUserGroups": data = { userGroups: [] }; break;
       case "GetSectionById": data = { section: { ...section, purposeLinks: [] } }; break;
       default: throw new Error(`Unmodelled section freshness read: ${name}`);
     }
     return { data: copy(data), extensions: {} };
   });
-  write.mockImplementation((name: string, variables: { id: string; name: string; description: string | null }) => {
-    if (name !== "UpdateSection" || variables.id !== SECTION_ID) throw new Error("Only the existing section rename is modelled");
+  write.mockImplementation((name: string, variables: { id?: string; name: string; type?: SectionType; description: string | null }) => {
+    if (name !== "CreateSection" && (name !== "UpdateSection" || variables.id !== SECTION_ID)) throw new Error("Only section Create/Update is modelled");
     const commit = () => {
+      if (name === "CreateSection") {
+        // A new section has no purpose links. Creation must not manufacture
+        // member-facing ACCESS merely to make a Home/navigation assertion pass.
+        createdSection = { ...section, id: CREATED_SECTION_ID, name: variables.name, type: variables.type!, description: variables.description ?? "" };
+        return { data: { section_insert: { id: CREATED_SECTION_ID } }, extensions: {} };
+      }
       section = { ...section, name: variables.name, description: variables.description ?? "", updatedAt: "2026-01-01T00:01:00Z" };
       return { data: { section_update: { id: SECTION_ID } }, extensions: {} };
     };
     if (!holdSave) return Promise.resolve(commit());
-    pendingTransport = new Promise(resolve => {
-      settleSave = () => { settleSave = undefined; resolve(commit()); };
+    pendingTransport = new Promise((resolve, reject) => {
+      settleSave = () => { settleSave = undefined; rejectSave = undefined; resolve(commit()); };
+      rejectSave = error => { settleSave = undefined; rejectSave = undefined; reject(error); };
     });
     return pendingTransport;
   });
@@ -174,16 +212,22 @@ beforeEach(() => {
 afterEach(async () => {
   try {
     cleanup();
+    pauseSubscriptions.forEach(unsubscribe => unsubscribe());
+    pauseSubscriptions.clear();
     authorityUpdates.forEach(update => update.finish(true));
     owners.forEach(lifecycle => lifecycle.retire());
     if (settleSave) settleSave();
-    await pendingTransport;
+    pendingReads.forEach(row => row.release());
+    await pendingTransport?.catch(() => undefined);
+    await Promise.all(pendingReads.map(row => row.promise));
+    onlineManager.setOnline(true);
     clients.forEach(client => client.clear());
     uninstallRuntime();
     await deleteApp(app);
     expect(unexpectedFetch).not.toHaveBeenCalled();
     expect(unexpectedXhrSend).not.toHaveBeenCalled();
   } finally {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
@@ -213,7 +257,22 @@ async function expectHomeLabels(name: string) {
 
 const sectionReadCount = () => read.mock.calls.filter(([name]) => name === "GetSectionsForUser").length;
 
-async function openWarmHomeAndSave() {
+function whenSectionReadPauses() {
+  const client = queryClient;
+  return new Promise<void>(resolve => {
+    const inspect = () => {
+      if (client.getQueryState(["GetSectionsForUser", null])?.fetchStatus !== "paused") return;
+      unsubscribe();
+      pauseSubscriptions.delete(unsubscribe);
+      resolve();
+    };
+    const unsubscribe = client.getQueryCache().subscribe(inspect);
+    pauseSubscriptions.add(unsubscribe);
+    inspect();
+  });
+}
+
+async function openWarmHomeEditor() {
   render(<QueryClientProvider client={queryClient}><MemoryRouter><MemberFrame /></MemoryRouter></QueryClientProvider>);
   await expectHomeLabels(BEFORE_NAME);
   expect(sectionReadCount()).toBe(1);
@@ -223,7 +282,11 @@ async function openWarmHomeAndSave() {
   const name = await screen.findByLabelText("Section Name");
   await waitFor(() => expect(name).toHaveValue(BEFORE_NAME));
   fireEvent.change(name, { target: { value: SAVED_NAME } });
-  const editor = screen.getByRole("dialog", { name: "Edit Section" });
+  return screen.getByRole("dialog", { name: "Edit Section" });
+}
+
+async function openWarmHomeAndSave() {
+  const editor = await openWarmHomeEditor();
   await userEvent.setup().click(within(editor).getByRole("button", { name: "Update" }));
   await waitFor(() => expect(write).toHaveBeenCalledOnce());
   expect(write.mock.calls[0][0]).toBe("UpdateSection");
@@ -479,6 +542,218 @@ describe("section saves refresh already-warm Home and navigation", () => {
     expect(sectionReadCount()).toBeGreaterThan(readsBeforeRecovery);
     await act(async () => navigateFrame("/"));
     await expectHomeLabels(SAVED_NAME);
+    expect(write).toHaveBeenCalledOnce();
+  }, 20_000);
+
+  it("retains the original editor's confirmed receipt and draft when its shared refresh fails", async () => {
+    const observedRefresh = vi.spyOn(sectionSaveRefresh, "refreshSavedSection");
+    holdSave = true;
+    await openWarmHomeAndSave();
+    const editor = screen.getByRole("dialog", { name: "Edit Section" });
+    failingRead = "GetSectionsForUser";
+    await act(async () => { settleSave!(); await pendingTransport; });
+    await waitFor(() => expect(observedRefresh).toHaveBeenCalledOnce());
+    await act(async () => { await expect(observedRefresh.mock.results[0].value).rejects.toThrow("Synthetic section read unavailable"); });
+    expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("success");
+    expect(screen.getByRole("dialog", { name: "Edit Section" })).toBeInTheDocument();
+    expect(within(editor).getByLabelText("Section Name")).toHaveValue(SAVED_NAME);
+    expect(await within(editor).findByRole("button", { name: "Update" })).toBeDisabled();
+    expect(within(editor).getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(getFreshSectionEventSummaries(queryClient, SECTION_ID)).toBeUndefined();
+    expect(write).toHaveBeenCalledOnce();
+    failingRead = null;
+    await userEvent.setup().click(within(editor).getByRole("button", { name: "Load saved change" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument());
+    expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("idle");
+    await act(async () => navigateFrame("/"));
+    await expectHomeLabels(SAVED_NAME);
+    expect(write).toHaveBeenCalledOnce();
+  }, 20_000);
+
+  it("does not close or acknowledge a replacement editor after its predecessor's local list read completes", async () => {
+    const observedQuery = vi.spyOn(dataConnectExecution, "executeDataConnectQuery");
+    holdSave = true;
+    await openWarmHomeAndSave();
+    const firstLocalQuery = observedQuery.mock.calls.length;
+    heldRead = "ListSections";
+    await act(async () => { settleSave!(); await pendingTransport; });
+    await waitFor(() => expect(pendingReads).toHaveLength(1));
+    expect(pendingReads[0].name).toBe("ListSections");
+    const localIndex = observedQuery.mock.calls.findIndex(([ref], index) => index >= firstLocalQuery && ref.name === "ListSections");
+    expect(localIndex).toBeGreaterThanOrEqual(firstLocalQuery);
+    const localRead = observedQuery.mock.results[localIndex].value;
+    await act(async () => navigateFrame("/admin/sections?create=section"));
+    const replacement = await screen.findByRole("dialog", { name: "Create Section" });
+    fireEvent.change(within(replacement).getByLabelText("Section Name"), { target: { value: "New owner while list pending" } });
+    heldRead = null;
+    await act(async () => { pendingReads[0].release(); await localRead; });
+    // The route is an immediate ownership signal, unlike an exiting modal whose
+    // DOM can remain mounted briefly after a stale continuation closes it.
+    expect(screen.getByLabelText("Current route").textContent).toBe("/admin/sections?create=section");
+    expect(screen.getByRole("dialog", { name: "Create Section" })).toBeInTheDocument();
+    expect(within(replacement).getByLabelText("Section Name")).toHaveValue("New owner while list pending");
+    expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("success");
+    expect(within(replacement).getByRole("button", { name: "Create" })).toBeEnabled();
+    expect(write).toHaveBeenCalledOnce();
+  }, 20_000);
+
+  it("does not show a predecessor's rejected save in its replacement editor", async () => {
+    const observedMutation = vi.spyOn(dataConnectExecution, "executeDataConnectMutation");
+    const reported = vi.spyOn(adminErrors, "reportError");
+    holdSave = true;
+    await openWarmHomeAndSave();
+    const sdkMutation = observedMutation.mock.results[0].value;
+    await act(async () => navigateFrame("/admin/sections?create=section"));
+    const replacement = await screen.findByRole("dialog", { name: "Create Section" });
+    fireEvent.change(within(replacement).getByLabelText("Section Name"), { target: { value: "Unrelated replacement draft" } });
+    await act(async () => {
+      rejectSave!(new Error("Synthetic rejected prior save"));
+      await expect(pendingTransport).rejects.toThrow("Synthetic rejected prior save");
+      await expect(sdkMutation).rejects.toThrow("Synthetic rejected prior save");
+    });
+    await waitFor(() => expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("error"));
+    expect(reported.mock.calls.filter(([context]) => context === "admin.sections.save")).toHaveLength(0);
+    expect(within(replacement).queryAllByRole("alert")).toHaveLength(0);
+    expect(within(replacement).getByLabelText("Section Name")).toHaveValue("Unrelated replacement draft");
+    expect(screen.getByLabelText("Current route").textContent).toBe("/admin/sections?create=section");
+    expect(section.name).toBe(BEFORE_NAME);
+    expect(write).toHaveBeenCalledOnce();
+  }, 20_000);
+
+  it("refreshes a cached administrative list after a departed Create without inventing member access", async () => {
+    observeAdministrativeList = true;
+    holdSave = true;
+    render(<QueryClientProvider client={queryClient}><MemoryRouter><MemberFrame /></MemoryRouter></QueryClientProvider>);
+    await expectHomeLabels(BEFORE_NAME);
+    const administration = screen.getByRole("complementary", { name: "Cached administration sections" });
+    await within(administration).findByText(BEFORE_NAME);
+    await act(async () => navigateFrame("/admin/sections?create=section"));
+    const create = await screen.findByRole("dialog", { name: "Create Section" });
+    fireEvent.change(within(create).getByLabelText("Section Name"), { target: { value: "Created synthetic section" } });
+    await userEvent.setup().click(within(create).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(write).toHaveBeenCalledOnce());
+    expect(write.mock.calls[0][0]).toBe("CreateSection");
+    expect(write.mock.calls[0][1]).toMatchObject({ name: "Created synthetic section", type: SectionType.MEMBERS });
+    await act(async () => navigateFrame("/"));
+    await expectHomeLabels(BEFORE_NAME);
+    const sectionsBeforeCommit = sectionReadCount();
+    const listsBeforeCommit = read.mock.calls.filter(([name]) => name === "ListSections").length;
+    await act(async () => { settleSave!(); await pendingTransport; });
+    await waitFor(() => expect(screen.getByLabelText("Create section save receipt")).toHaveTextContent("success"));
+    await within(administration).findByText("Created synthetic section");
+    expect(sectionReadCount()).toBeGreaterThan(sectionsBeforeCommit);
+    expect(read.mock.calls.filter(([name]) => name === "ListSections").length).toBeGreaterThan(listsBeforeCommit);
+    expect(createdSection?.id).toBe(CREATED_SECTION_ID);
+    await expectHomeLabels(BEFORE_NAME);
+    expect(within(screen.getByRole("main", { name: "Member Home" })).getAllByRole("link")
+      .some(link => link.getAttribute("href") === `/sections/${CREATED_SECTION_ID}`)).toBe(false);
+    expect(within(screen.getByRole("navigation", { name: "Section navigation" }))
+      .queryByRole("link", { name: "Created synthetic section" })).not.toBeInTheDocument();
+    expect(write).toHaveBeenCalledOnce();
+  }, 20_000);
+
+  it("rejects a save blocked before admission as an ordinary error without a write receipt", async () => {
+    const editor = await openWarmHomeEditor();
+    const session = captureSession();
+    await act(async () => {
+      const update = beginAuthorizationUpdate(session);
+      authorityUpdates.push(update);
+      update.finish(false, true);
+    });
+    expect(privateReadsBlocked(session)).toBe(true);
+    const readsBeforeClick = read.mock.calls.length;
+    await userEvent.setup().click(within(editor).getByRole("button", { name: "Update" }));
+    await within(editor).findByText("Section not saved. Reload the page to check your account access before trying again.");
+    expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("idle");
+    expect(within(editor).queryByText(/previous save|may already exist/)).not.toBeInTheDocument();
+    expect(within(editor).getByLabelText("Section Name")).toHaveValue(SAVED_NAME);
+    expect(within(editor).getByRole("button", { name: "Update" })).toBeEnabled();
+    expect(within(editor).getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(write).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(readsBeforeClick);
+  }, 20_000);
+
+  it("times out an offline post-save wait without unlocking a second recovery until its own wait finishes", async () => {
+    const actualRefresh = sectionSaveRefresh.refreshSavedSection;
+    const observedRefresh = vi.spyOn(sectionSaveRefresh, "refreshSavedSection").mockImplementationOnce(scope => {
+      // This boundary runs only after the real SDK acknowledged the write. Its
+      // timer is therefore controlled without leaving a real pending save timer.
+      onlineManager.setOnline(false);
+      vi.useFakeTimers({ shouldClearNativeTimers: true });
+      return actualRefresh(scope);
+    });
+    holdSave = true;
+    await openWarmHomeAndSave();
+    const editor = screen.getByRole("dialog", { name: "Edit Section" });
+    const paused = whenSectionReadPauses();
+    await act(async () => { settleSave!(); await pendingTransport; await paused; });
+    expect(observedRefresh).toHaveBeenCalledOnce();
+    expect(queryClient.getQueryState(["GetSectionsForUser", null])?.fetchStatus).toBe("paused");
+    expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("success");
+    expect(within(editor).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(within(editor).getByRole("button", { name: "Load saved change" })).toBeDisabled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_001); });
+    // Synchronous assertions after advancing the contractual deadline ensure a
+    // missing timeout fails here, rather than consuming the test's own deadline.
+    expect(within(editor).getByText("Section saved. Loading the saved change timed out. Reconnect and use Load saved change.")).toBeInTheDocument();
+    expect(within(editor).getByRole("button", { name: "Update" })).toBeDisabled();
+    expect(within(editor).getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(within(editor).getByRole("button", { name: "Load saved change" })).toBeEnabled();
+    expect(within(editor).getByLabelText("Section Name")).toHaveValue(SAVED_NAME);
+    expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("success");
+    expect(write).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+    await act(async () => { onlineManager.setOnline(true); await observedRefresh.mock.results[0].value; });
+    expect(screen.getByLabelText("Current route").textContent).toBe(`/admin/sections?section=${SECTION_ID}`);
+    expect(screen.getByRole("dialog", { name: "Edit Section" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("success");
+    const recoveryIndex = observedRefresh.mock.calls.length;
+    const user = userEvent.setup();
+    await user.click(within(editor).getByRole("button", { name: "Load saved change" }));
+    expect(observedRefresh).toHaveBeenCalledTimes(recoveryIndex + 1);
+    await act(async () => { await observedRefresh.mock.results[recoveryIndex].value; });
+    expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("idle");
+    expect(screen.getByLabelText("Current route").textContent).toBe("/admin/sections");
+    expect(write).toHaveBeenCalledOnce();
+  }, 20_000);
+
+  it("times out Load saved change queued offline and requires a fresh read-only recovery after reconnection", async () => {
+    const observedRefresh = vi.spyOn(sectionSaveRefresh, "refreshSavedSection");
+    holdSave = true;
+    await openWarmHomeAndSave();
+    const editor = screen.getByRole("dialog", { name: "Edit Section" });
+    failingRead = "GetSectionsForUser";
+    await act(async () => { settleSave!(); await pendingTransport; });
+    await waitFor(() => expect(observedRefresh).toHaveBeenCalledOnce());
+    await act(async () => { await expect(observedRefresh.mock.results[0].value).rejects.toThrow("Synthetic section read unavailable"); });
+    expect(await within(editor).findByRole("button", { name: "Load saved change" })).toBeEnabled();
+    failingRead = null;
+    onlineManager.setOnline(false);
+    vi.useFakeTimers({ shouldClearNativeTimers: true });
+    const queuedRecoveryIndex = observedRefresh.mock.calls.length;
+    const paused = whenSectionReadPauses();
+    await act(async () => { fireEvent.click(within(editor).getByRole("button", { name: "Load saved change" })); await paused; });
+    expect(observedRefresh).toHaveBeenCalledTimes(queuedRecoveryIndex + 1);
+    expect(within(editor).getByRole("button", { name: "Load saved change" })).toBeDisabled();
+    expect(within(editor).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_001); });
+    expect(within(editor).getByText("Loading the latest sections timed out. Reconnect and try again.")).toBeInTheDocument();
+    expect(within(editor).getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(within(editor).getByRole("button", { name: "Load saved change" })).toBeEnabled();
+    expect(within(editor).getByLabelText("Section Name")).toHaveValue(SAVED_NAME);
+    expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("success");
+    expect(write).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+    await act(async () => { onlineManager.setOnline(true); await observedRefresh.mock.results[queuedRecoveryIndex].value; });
+    expect(screen.getByLabelText("Current route").textContent).toBe(`/admin/sections?section=${SECTION_ID}`);
+    expect(screen.getByRole("dialog", { name: "Edit Section" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("success");
+    const freshRecoveryIndex = observedRefresh.mock.calls.length;
+    await userEvent.setup().click(within(editor).getByRole("button", { name: "Load saved change" }));
+    expect(observedRefresh).toHaveBeenCalledTimes(freshRecoveryIndex + 1);
+    await act(async () => { await observedRefresh.mock.results[freshRecoveryIndex].value; });
+    expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("idle");
+    expect(screen.getByLabelText("Current route").textContent).toBe("/admin/sections");
     expect(write).toHaveBeenCalledOnce();
   }, 20_000);
 });

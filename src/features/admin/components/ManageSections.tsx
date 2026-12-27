@@ -13,7 +13,9 @@ import { dataConnect } from "../../../config/firebase";
 import {
   executeDataConnectMutation,
   executeDataConnectQuery,
+  DATA_CONNECT_OPERATION_TIMEOUT_MS,
 } from "../../../shared/query/dataConnectExecution";
+import { OperationTimeoutError, withTimeout } from "../../../shared/utils/withTimeout";
 import {
   listSectionsRef,
   createSectionRef,
@@ -403,13 +405,20 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
       return;
     }
 
-    const token = editorSaveGuard.start();
     const session = captureSession();
+    // Refuse before the one-shot journal is created: no request has been sent,
+    // so a blocked account must not receive an uncertain-write receipt.
+    if (!isSessionCurrent(session) || isPrivateSessionSuspended(session) || privateReadsBlocked(session)) {
+      setError("Section not saved. Reload the page to check your account access before trying again.");
+      return;
+    }
+    const token = editorSaveGuard.start();
     const epoch = authorizationReadEpoch();
     const currentEditor = () => editorSaveGuard.isCurrent(token) && isSessionCurrent(session) &&
       !isPrivateSessionSuspended(session) && !privateReadsBlocked(session) && epoch === authorizationReadEpoch();
     setSubmitting(true);
     setError(null);
+    let writeConfirmed = false;
     try {
       const saved = await configurationWrite.runOnce(async () => {
         const refresh = captureSectionSaveRefresh(queryClient, dataConnect);
@@ -432,9 +441,11 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
         }
         return refresh;
       });
+      writeConfirmed = true;
       // Shared data outlives this editor. Keep fallible reads outside runOnce so
       // a refresh failure cannot turn a confirmed write into an uncertain save.
-      await refreshSavedSection(saved);
+      await withTimeout(refreshSavedSection(saved), DATA_CONNECT_OPERATION_TIMEOUT_MS,
+        "The section was saved, but loading the saved change timed out. Use Load saved change to try again.");
       if (!currentEditor()) return;
       const latestSections = await fetchSections();
       if (!currentEditor() || latestSections === null) return;
@@ -448,7 +459,9 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
       reportError("admin.sections.save", caught, {
         editing: Boolean(editingSection),
       });
-      setError(toAdminUserFacingError(caught, "sections").message);
+      setError(writeConfirmed && caught instanceof OperationTimeoutError
+        ? "Section saved. Loading the saved change timed out. Reconnect and use Load saved change."
+        : toAdminUserFacingError(caught, "sections").message);
     } finally {
       // Releasing this editor's busy state is safe after an authority change;
       // the saved receipt still requires explicit, freshly authorized recovery.
@@ -460,13 +473,20 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
     if (configurationWrite.pending || !configurationWrite.receipt) return;
     const token = editorSaveGuard.start();
     const session = captureSession();
-    const current = () => editorSaveGuard.isCurrent(token) && isSessionCurrent(session) && !isPrivateSessionSuspended(session);
+    const epoch = authorizationReadEpoch();
+    const current = () => editorSaveGuard.isCurrent(token) && isSessionCurrent(session) &&
+      !isPrivateSessionSuspended(session) && !privateReadsBlocked(session) && epoch === authorizationReadEpoch();
+    setSubmitting(true);
     setConfigurationReview(null);
     try {
-      const [latestSections] = await Promise.all([
+      const refresh = captureSectionSaveRefresh(queryClient, dataConnect);
+      const [latestSections] = await withTimeout(Promise.all([
         fetchSections(),
-        invalidateSectionsForUser(queryClient),
-      ]);
+        // Generic invalidation may resolve while TanStack is paused offline.
+        // Recovery must actually finish its authoritative reads before ack.
+        refreshSavedSection(refresh),
+      ]), DATA_CONNECT_OPERATION_TIMEOUT_MS,
+      "Loading the saved section timed out. Reconnect and use Load saved change to try again.");
       if (!current() || latestSections === null) return;
       if (configurationWrite.status === "success") {
         if (!configurationWrite.acknowledgeIfCurrent(configurationWrite.receipt)) return;
@@ -478,8 +498,12 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
     } catch (caught) {
       if (current()) {
         setConfigurationReview(null);
-        setError(toAdminUserFacingError(caught, "sections").message);
+        setError(caught instanceof OperationTimeoutError
+          ? "Loading the latest sections timed out. Reconnect and try again."
+          : toAdminUserFacingError(caught, "sections").message);
       }
+    } finally {
+      if (editorSaveGuard.isCurrent(token) && isSessionCurrent(session)) setSubmitting(false);
     }
   };
   const acknowledgeReviewedConfiguration = (found: boolean) => {
@@ -504,7 +528,7 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
         }
         action={
           !configurationWrite.pending && (
-            <Button onClick={() => void reconcileConfigurationWrite()}>
+            <Button disabled={submitting} onClick={() => void reconcileConfigurationWrite()}>
               {configurationWrite.status === "success"
                 ? "Load saved change"
                 : "Check latest list"}

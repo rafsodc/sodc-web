@@ -19,7 +19,11 @@ new mutation callback. A retained successful receipt keeps that original owner.
 It cannot adopt a later account or authority state, including when synchronous
 cache notifications change ownership during cancellation, invalidation or fetch
 dispatch. The existing authoritative reader carries this fence through retries.
-Ordinary ownerless refresh behavior is unchanged.
+Pre-notification binding consumes the fetch's cancellation signal before its
+query function runs. If the final observer leaves while an explicit refresh is
+paused offline, that refresh is rejected and stays stale; it does not dispatch on
+reconnection. This also applies to ownerless explicit refreshes. A later independent
+refresh uses its own owner.
 
 Only the current editor may refresh its local list, acknowledge the receipt,
 discard its draft, close its dialog or navigate. A replacement editor keeps its
@@ -32,6 +36,20 @@ not turn a confirmed save into an uncertain write or replay it. The existing
 **Load saved change** action reads the server again and acknowledges only its
 current receipt after successful recovery. Old-owner automatic work is refused
 rather than queued for a later authorization gate to reopen.
+
+The editor waits at most 30 seconds for the shared follow-up, including time
+paused offline before an SDK request starts. Timeout retains the successful
+receipt and draft, releases the current editor's busy state, and permits explicit
+read-only recovery. The subsequent local list read retains its separate existing
+30-second limit. Recovery also has a 30-second wait and releases its own
+busy state on failure; its action is disabled while another editor wait is active.
+Recovery uses a fresh, owner-fenced authoritative refresh rather than treating
+generic invalidation's paused-read return as completed revalidation.
+These limits stop waiting rather than cancel the reads. Owner-fenced background
+cache work may finish after reconnection, but cannot then
+acknowledge the save, discard a draft or navigate. A save attempted while reads
+are already blocked is refused before creating a new mutation-journal entry, with
+an ordinary not-saved message.
 
 ## Regression coverage
 
@@ -52,6 +70,9 @@ logout/account replacement, same-account authority changes and private-read
 blocking, and read-only recovery after follow-up failure. Shared-reader tests
 exercise cached/inactive projections and ownership changes during notifications
 and pending work.
+Follow-up tests also cover a departed Create without inventing ACCESS permission,
+an open editor's failed refresh, ownership changes during its local list read and
+error handling, blocked admission, and offline save/recovery timeouts.
 
 This closes one concrete mutation-freshness gap. It does not establish every
 mutation's integration with dependent views, close #650, claim a speedup, or
