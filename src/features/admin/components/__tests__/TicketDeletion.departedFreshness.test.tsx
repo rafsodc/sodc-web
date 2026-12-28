@@ -15,14 +15,16 @@ import MemberWelcomePage from "../../../welcome/components/MemberWelcomePage";
 import SectionDetail from "../../../sections/components/SectionDetail";
 import { useGetSectionsForUser } from "../../../../shared/query/authoritativeHooks";
 import { dataConnectQueryOptions } from "../../../../shared/query/authoritativeDataConnect";
+import * as authoritativeDataConnect from "../../../../shared/query/authoritativeDataConnect";
 import { getFreshSectionEventSummaries } from "../../../../shared/query/sectionEventSummaryCache";
 import { eventManagementPath, memberEventPath, sectionPath, ticketEditorPath } from "../../../../shared/navigation/sectionRoutes";
 import { captureSession, createSessionLifecycle, installSessionRuntime, isSessionCurrent, SessionChangedError } from "../../../../shared/appShell/sessionLifecycle";
 import * as execution from "../../../../shared/query/dataConnectExecution";
 
 // Keep the installed SDK/cache, callable session wrapper, query policy, real
-// administration/Home/section/lazy booking views and drafts. Only their network
-// replies are supplied from this synthetic server. Unexpected I/O fails closed.
+// administration/Home/section/lazy booking views and drafts. Network replies,
+// Firebase configuration/identity and the admin-claim hook are synthetic.
+// Unexpected I/O fails closed; this is not a server authorization test.
 vi.unmock("firebase/data-connect");
 const context = vi.hoisted(() => ({ dc: undefined as unknown as DataConnect, uid: "ticket-admin" }));
 const callable = vi.hoisted(() => vi.fn());
@@ -119,6 +121,8 @@ function view() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.spyOn(execution, "executeDataConnectMutation");
+  vi.spyOn(authoritativeDataConnect, "refreshDataConnectQuery");
   vi.stubGlobal("fetch", unexpectedFetch);
   vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(unexpectedXhr);
   clients.clear(); owners.clear(); releaseDeletion = undefined; pendingDeletion = undefined;
@@ -189,7 +193,7 @@ afterEach(async () => {
     expect(unexpectedFetch).not.toHaveBeenCalled();
     expect(unexpectedXhr).not.toHaveBeenCalled();
   } finally {
-    vi.restoreAllMocks(); vi.unstubAllGlobals();
+    vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();
   }
 });
 
@@ -229,23 +233,53 @@ async function startDeletion() {
   expect(getFreshSectionEventSummaries(queryClient, SECTION_ID)).toBeUndefined();
 }
 async function settleDeletion() {
-  await act(async () => { releaseDeletion!(); await pendingDeletion; });
+  await act(async () => {
+    releaseDeletion!();
+    await pendingDeletion;
+    // Observe the actual session-wrapped write and real refresh promises, not
+    // just the earlier transport resolution or a transient rendered snapshot.
+    await settleObservedPromise(vi.mocked(execution.executeDataConnectMutation).mock.results[0].value.catch((error: unknown) => {
+      if (!(error instanceof SessionChangedError)) throw error;
+    }));
+    await settleObservedPromise(Promise.all(vi.mocked(authoritativeDataConnect.refreshDataConnectQuery).mock.results.map(result => result.value)));
+    if (vi.isFakeTimers()) {
+      // Let MUI exit transitions and short queued callbacks complete. This is
+      // a bounded virtual observation, not a claim about arbitrarily late work.
+      await vi.advanceTimersByTimeAsync(600);
+    }
+  });
+}
+async function settleObservedPromise(promise: Promise<unknown>) {
+  if (!vi.isFakeTimers()) { await promise; return; }
+  let settled = false;
+  let failed = false;
+  let failure: unknown;
+  // SDK/query notifications can themselves use timers. Drive that scheduler
+  // while observing the actual promise, rather than deadlocking on frozen time.
+  const observed = promise.then(() => { settled = true; }, error => { settled = true; failed = true; failure = error; });
+  for (let tick = 0; !settled && tick < 100; tick++) await vi.advanceTimersByTimeAsync(10);
+  expect(settled, "The synthetic SDK operation must settle while its virtual scheduler is driven").toBe(true);
+  await observed;
+  if (failed) throw failure;
 }
 const detailKey = () => dataConnectQueryOptions(getEventByIdRef(context.dc, { id: EVENT_ID })).queryKey;
 const catalogueIds = () => queryClient.getQueryData<{ event: { ticketTypes: { id: string }[] } }>(detailKey())?.event.ticketTypes.map(row => row.id);
-const adminReadCount = () => read.mock.calls.filter(([name]) => name === "GetEventById" || name === "GetEventsForSection").length;
+const adminReadCounts = () => ({
+  detail: read.mock.calls.filter(([name]) => name === "GetEventById").length,
+  list: read.mock.calls.filter(([name]) => name === "GetEventsForSection").length,
+});
 
 describe("ticket deletion after leaving administration", () => {
   it("refreshes warm Home → section → booking and preserves the remaining draft without replaying deletion", async () => {
     await warmJourney();
     await startDeletion();
     const session = captureSession();
-    const adminReadsBefore = adminReadCount();
+    const adminReadsBefore = adminReadCounts();
     await act(async () => navigateFrame("/elsewhere"));
     await screen.findByText("Outside administration");
     await settleDeletion();
     await waitFor(() => expect(catalogueIds()).toEqual([RETAINED_ID]));
-    expect(adminReadCount()).toBe(adminReadsBefore + 2);
+    expect(adminReadCounts()).toEqual({ detail: adminReadsBefore.detail + 1, list: adminReadsBefore.list + 1 });
     expect(isSessionCurrent(session)).toBe(true);
     // A default/cache-preferring installed-SDK read must also see the refresh;
     // a mocked TanStack snapshot alone would not establish this boundary.
@@ -273,18 +307,19 @@ describe("ticket deletion after leaving administration", () => {
     await user.click(screen.getByRole("combobox", { name: /access group/i }));
     await user.click(await screen.findByRole("option", { name: group.name }));
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
     await settleDeletion();
-    await waitFor(() => expect(catalogueIds()).toEqual([RETAINED_ID]));
+    expect(catalogueIds()).toEqual([RETAINED_ID]);
     expect(screen.getByLabelText(/^title/i)).toHaveValue("Separate unsaved ticket");
     expect(screen.getByLabelText(/^price/i)).toHaveValue(17);
-    expect(screen.getByRole("dialog", { name: "Add ticket type" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: /access group/i })).toHaveValue(group.name);
+    expect(screen.getByRole("dialog", { name: "Add ticket type" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
     expect(screen.queryByText("Ticket type deleted", { exact: true })).not.toBeInTheDocument();
     expect(write).toHaveBeenCalledOnce();
   }, 20_000);
 
   it("does not refresh or overwrite replacement-session caches and drafts when the old deletion completes", async () => {
-    const observedWrite = vi.spyOn(execution, "executeDataConnectMutation");
     const oldView = await warmJourney();
     await startDeletion();
     const oldSession = captureSession();
@@ -299,16 +334,24 @@ describe("ticket deletion after leaving administration", () => {
     await queryClient.fetchQuery(dataConnectQueryOptions(getEventsForSectionRef(context.dc, { sectionId: SECTION_ID })));
     const beforeCache = copy(queryClient.getQueryData(detailKey()));
     const beforeSummaries = copy(getFreshSectionEventSummaries(queryClient, SECTION_ID));
+    const readsBeforeSdkSnapshot = read.mock.calls.length;
+    const beforeSdkDetail = copy((await executeQuery(getEventByIdRef(context.dc, { id: EVENT_ID }))).data);
+    const beforeSdkList = copy((await executeQuery(getEventsForSectionRef(context.dc, { sectionId: SECTION_ID }))).data);
+    expect(read).toHaveBeenCalledTimes(readsBeforeSdkSnapshot);
+    expect(beforeSdkDetail.event?.ticketTypes.map(row => row.id)).toEqual([DELETED_ID, RETAINED_ID]);
     const readsBefore = read.mock.calls.length;
     const callablesBefore = callable.mock.calls.length;
     const replacementSession = captureSession();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
     await settleDeletion();
-    await act(async () => { await expect(observedWrite.mock.results[0].value).rejects.toBeInstanceOf(SessionChangedError); });
+    await act(async () => { await expect(vi.mocked(execution.executeDataConnectMutation).mock.results[0].value).rejects.toBeInstanceOf(SessionChangedError); });
     expect(ticketTypes.map(row => row.id)).toEqual([RETAINED_ID]);
     expect(isSessionCurrent(oldSession)).toBe(false);
     expect(isSessionCurrent(replacementSession)).toBe(true);
     expect(queryClient.getQueryData(detailKey())).toEqual(beforeCache);
     expect(getFreshSectionEventSummaries(queryClient, SECTION_ID)).toEqual(beforeSummaries);
+    expect((await executeQuery(getEventByIdRef(context.dc, { id: EVENT_ID }))).data).toEqual(beforeSdkDetail);
+    expect((await executeQuery(getEventsForSectionRef(context.dc, { sectionId: SECTION_ID }))).data).toEqual(beforeSdkList);
     expect(screen.getByRole("textbox", { name: "Dietary requirements" })).toHaveValue("Replacement member draft");
     expect(read).toHaveBeenCalledTimes(readsBefore);
     expect(callable).toHaveBeenCalledTimes(callablesBefore);
