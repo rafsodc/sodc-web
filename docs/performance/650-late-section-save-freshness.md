@@ -35,6 +35,10 @@ still owns the continuation. They use the editor's busy state, so retiring an
 editor cannot leave its global list spinner behind. Changing the editor query
 route clears its old error; a recovery attempted while reads are blocked shows
 reload guidance without reading, acknowledging the receipt or discarding a draft.
+List-load and delete errors have a separate list channel. Opening or cancelling
+an editor does not erase a failed list load; a real reload, verified successful
+list publication or explicit dismissal clears it. The empty-list placeholder can
+coexist with that warning and must not be treated as a successful empty result.
 
 Follow-up reads remain outside the one-shot mutation journal. A failed read does
 not turn a confirmed save into an uncertain write or replay it. The existing

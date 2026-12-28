@@ -921,4 +921,75 @@ describe("section saves refresh already-warm Home and navigation", () => {
     expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("success");
     expect(write).toHaveBeenCalledOnce();
   }, 20_000);
+
+  it("keeps an unverified initial list failure visible across Create and Cancel until a successful list load", async () => {
+    const listMessage = "We could not complete the section operation. Please refresh and try again.";
+    failingRead = "ListSections";
+    render(<QueryClientProvider client={queryClient}><MemoryRouter><MemberFrame /></MemoryRouter></QueryClientProvider>);
+    await expectHomeLabels(BEFORE_NAME);
+    await act(async () => navigateFrame("/admin/sections"));
+    const listError = await screen.findByText(listMessage);
+    expect(listError).toBeVisible();
+    const listReads = () => read.mock.calls.filter(([name]) => name === "ListSections").length;
+    expect(listReads()).toBe(1);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Create Section" }));
+    const create = await screen.findByRole("dialog", { name: "Create Section" });
+    // The modal aria-hides the background list. Its retained error must not be
+    // cleared as an editor message, or the existing empty-row placeholder would
+    // become an unqualified claim that the failed query found no sections.
+    expect(listError).toBeInTheDocument();
+    expect(within(create).queryByText(listMessage)).not.toBeInTheDocument();
+    await user.click(within(create).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument());
+    expect(screen.getByText(listMessage)).toBeVisible();
+    expect(listReads()).toBe(1);
+    expect(write).not.toHaveBeenCalled();
+    // Re-entering the page performs a genuine new default load. Only its
+    // verified rows, rather than a route change alone, end this failed state.
+    failingRead = null;
+    await act(async () => navigateFrame("/"));
+    await expectHomeLabels(BEFORE_NAME);
+    await act(async () => navigateFrame("/admin/sections"));
+    const table = await screen.findByRole("table");
+    expect(await within(table).findByText(BEFORE_NAME)).toBeVisible();
+    expect(screen.queryByText(listMessage)).not.toBeInTheDocument();
+    expect(listReads()).toBe(2);
+    expect(write).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it("does not publish a departed save's failed final list read into the replacement editor", async () => {
+    const observedQuery = vi.spyOn(dataConnectExecution, "executeDataConnectQuery");
+    const observedRefresh = vi.spyOn(sectionSaveRefresh, "refreshSavedSection");
+    holdSave = true;
+    await openWarmHomeAndSave();
+    const firstLocalQuery = observedQuery.mock.calls.length;
+    heldRead = "ListSections";
+    await act(async () => { settleSave!(); await pendingTransport; });
+    await waitFor(() => expect(pendingReads).toHaveLength(1));
+    expect(pendingReads[0].name).toBe("ListSections");
+    expect(observedRefresh).toHaveBeenCalledOnce();
+    await act(async () => { await observedRefresh.mock.results[0].value; });
+    const localIndex = observedQuery.mock.calls.findIndex(([ref], index) => index >= firstLocalQuery && ref.name === "ListSections");
+    expect(localIndex).toBeGreaterThanOrEqual(firstLocalQuery);
+    const finalListRead = observedQuery.mock.results[localIndex].value;
+    await act(async () => navigateFrame("/admin/sections?create=section"));
+    const replacement = await screen.findByRole("dialog", { name: "Create Section" });
+    fireEvent.change(within(replacement).getByLabelText("Section Name"), { target: { value: "Replacement draft during save list" } });
+    const reported = vi.spyOn(adminErrors, "reportError");
+    failingRead = "ListSections";
+    readFailure = new Error("Synthetic final save list read rejected");
+    heldRead = null;
+    await act(async () => {
+      pendingReads[0].release();
+      await expect(finalListRead).rejects.toThrow("Synthetic final save list read rejected");
+    });
+    expect(reported.mock.calls.filter(([context]) => context === "admin.sections.load")).toHaveLength(0);
+    expect(within(replacement).queryAllByRole("alert")).toHaveLength(0);
+    expect(within(replacement).getByLabelText("Section Name")).toHaveValue("Replacement draft during save list");
+    expect(within(replacement).getByRole("button", { name: "Create" })).toBeEnabled();
+    expect(screen.getByLabelText("Current route").textContent).toBe("/admin/sections?create=section");
+    expect(screen.getByLabelText("Section save receipt")).toHaveTextContent("success");
+    expect(write).toHaveBeenCalledOnce();
+  }, 20_000);
 });

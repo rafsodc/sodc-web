@@ -79,6 +79,7 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
   const [sections, setSections] = useState<SectionWithDetails[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
   const { snackbar, showSuccess, close: closeSnackbar } = useSnackbar();
 
   // Create/Edit dialog state
@@ -205,8 +206,10 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
     if (mayPublish && !mayPublish()) return null;
     // Editor-owned reads already show their own busy state. Do not leave a
     // global list spinner behind when that editor is retired mid-read.
-    if (!mayPublish) setLoading(true);
-    setError(null);
+    if (!mayPublish) {
+      setLoading(true);
+      setListError(null);
+    } else setError(null);
     try {
       const ref = listSectionsRef(dataConnect);
       const result = await executeDataConnectQuery(ref);
@@ -229,11 +232,14 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
       existingSections.sort((a, b) => a.name.localeCompare(b.name));
 
       setSections(existingSections);
+      setListError(null);
       return existingSections;
     } catch (caught) {
       if (mayPublish && !mayPublish()) return null;
       reportError("admin.sections.load", caught);
-      setError(toAdminUserFacingError(caught, "sections").message);
+      const message = toAdminUserFacingError(caught, "sections").message;
+      if (mayPublish) setError(message);
+      else setListError(message);
       return null;
     } finally {
       if (!mayPublish) setLoading(false);
@@ -389,7 +395,7 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
       showSuccess(`Section "${section.name}" deleted`);
     } catch (caught) {
       reportError("admin.sections.delete", caught, { sectionId: section.id });
-      setError(toAdminUserFacingError(caught, "sections").message);
+      setListError(toAdminUserFacingError(caught, "sections").message);
     }
   };
 
@@ -722,8 +728,11 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
         eventsHref={(id) => sectionManagementPath(id, "events")}
         configurationHref={sectionConfigurationPath}
         onBack={onBack}
-        error={error}
-        onDismissError={() => setError(null)}
+        error={error ?? listError}
+        onDismissError={() => {
+          if (error !== null) setError(null);
+          else setListError(null);
+        }}
         loading={loading}
         sections={sections}
         onCreate={handleCreate}
