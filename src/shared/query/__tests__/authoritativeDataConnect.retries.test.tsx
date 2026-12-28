@@ -171,6 +171,57 @@ describe("explicit authoritative refresh with mounted readers and application re
     }
   });
 
+  it("cancels an ownerless paused refresh when its last reader leaves and permits an independent new-owner refresh", async () => {
+    onlineManager.setOnline(false);
+    const ctx = mountedContext();
+    // Keep the real client subscribed to reconnection after its sole mounted
+    // reader/provider leaves. Balance this explicit mount in the finally block.
+    ctx.client.mount();
+    const pending = ctx.start();
+    let readerUnmounted = false;
+    let later: Promise<unknown> | undefined;
+    try {
+      await waitFor(() => expect(ctx.client.getQueryState(ctx.key)?.fetchStatus).toBe("paused"));
+      expect(ctx.client.getQueryCache().find({queryKey: ctx.key})?.getObserversCount()).toBe(1);
+      expect(ctx.transport).not.toHaveBeenCalled();
+
+      act(() => { ctx.hook!.unmount(); });
+      readerUnmounted = true;
+      // TanStack's consumed-signal cancellation reverts to idle synchronously.
+      // Assert that boundary before awaiting the promise: without early binding,
+      // it remains paused and must fail here rather than exhaust the test budget.
+      expect(ctx.client.getQueryState(ctx.key)?.fetchStatus).toBe("idle");
+      await expect(pending).resolves.toBeInstanceOf(DataConnectReadSupersededError);
+      expect(ctx.client.getQueryCache().find({queryKey: ctx.key})?.getObserversCount()).toBe(0);
+      expect(ctx.client.getQueryState(ctx.key)?.fetchStatus).toBe("idle");
+      expect(ctx.client.getQueryState(ctx.key)?.isInvalidated).toBe(true);
+      expect(ctx.client.getQueryData(ctx.key)).toEqual(response("cached old title").data);
+
+      await act(async () => { onlineManager.setOnline(true); });
+      expect(ctx.transport).not.toHaveBeenCalled();
+      expect(ctx.client.getQueryState(ctx.key)?.isInvalidated).toBe(true);
+
+      ctx.lifecycle.retire();
+      session(ctx.client, "member-b");
+      act(() => { later = refreshDataConnectQuery(ctx.client, ctx.ref).catch(error => error); });
+      await waitFor(() => expect(ctx.attempts).toHaveLength(1));
+      await act(async () => { ctx.attempts[0].resolve(response("new owner title")); });
+      await expect(later).resolves.toEqual(response("new owner title").data);
+      expect(ctx.client.getQueryData(ctx.key)).toEqual(response("new owner title").data);
+      expect(ctx.transport).toHaveBeenCalledOnce();
+    } finally {
+      if (!readerUnmounted) act(() => { ctx.hook!.unmount(); });
+      for (const attempt of ctx.attempts) attempt.resolve(response("new owner title"));
+      // A failed cancellation assertion must still settle a mutant's paused read
+      // before cleanup awaits it, while the application remains offline.
+      await ctx.client.cancelQueries({queryKey: ctx.key, exact: true});
+      await pending;
+      await later;
+      ctx.client.unmount();
+      onlineManager.setOnline(true);
+    }
+  });
+
   it("releases an unbound paused refresh before a later inactive refetch under new authority", async () => {
     const ctx = mountedContext(false);
     onlineManager.setOnline(false);

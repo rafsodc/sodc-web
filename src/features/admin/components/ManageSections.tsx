@@ -13,7 +13,9 @@ import { dataConnect } from "../../../config/firebase";
 import {
   executeDataConnectMutation,
   executeDataConnectQuery,
+  DATA_CONNECT_OPERATION_TIMEOUT_MS,
 } from "../../../shared/query/dataConnectExecution";
+import { OperationTimeoutError, withTimeout } from "../../../shared/utils/withTimeout";
 import {
   listSectionsRef,
   createSectionRef,
@@ -52,6 +54,8 @@ import type {
 import { reportError, toAdminUserFacingError } from "../../../shared/errors";
 import { useQueryClient } from "@tanstack/react-query";
 import { invalidateSectionsForUser } from "../../../shared/query/invalidation";
+import { captureSectionSaveRefresh, refreshSavedSection, type SectionSaveRefresh } from "../../../shared/query/sectionSaveRefresh";
+import { authorizationReadEpoch, privateReadsBlocked } from "../../../shared/auth/authorizationUpdate";
 
 interface ManageSectionsProps {
   onBack: () => void;
@@ -75,6 +79,7 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
   const [sections, setSections] = useState<SectionWithDetails[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
   const { snackbar, showSuccess, close: closeSnackbar } = useSnackbar();
 
   // Create/Edit dialog state
@@ -96,7 +101,7 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
         description: "",
       },
     );
-  const configurationWrite = useSessionMutation<unknown>(
+  const configurationWrite = useSessionMutation<SectionSaveRefresh>(
     `section-config-write:${normalizedResourceId(configurationId)}`,
   );
   const [configurationReview, setConfigurationReview] = useState<{
@@ -138,6 +143,7 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
     editorSaveGuard.invalidate();
     setSubmitting(false);
     setConfigurationReview(null);
+    setError(null);
     return () => editorSaveGuard.invalidate();
   }, [location.search, editorSaveGuard]);
   const [submitting, setSubmitting] = useState(false);
@@ -196,12 +202,18 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
     );
   }, [location.state, location.search]);
 
-  const fetchSections = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const fetchSections = useCallback(async (mayPublish?: () => boolean) => {
+    if (mayPublish && !mayPublish()) return null;
+    // Editor-owned reads already show their own busy state. Do not leave a
+    // global list spinner behind when that editor is retired mid-read.
+    if (!mayPublish) {
+      setLoading(true);
+      setListError(null);
+    } else setError(null);
     try {
       const ref = listSectionsRef(dataConnect);
       const result = await executeDataConnectQuery(ref);
+      if (mayPublish && !mayPublish()) return null;
       if (!Array.isArray(result.data?.sections))
         throw new Error("The latest section list could not be verified.");
 
@@ -220,13 +232,17 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
       existingSections.sort((a, b) => a.name.localeCompare(b.name));
 
       setSections(existingSections);
+      setListError(null);
       return existingSections;
     } catch (caught) {
+      if (mayPublish && !mayPublish()) return null;
       reportError("admin.sections.load", caught);
-      setError(toAdminUserFacingError(caught, "sections").message);
+      const message = toAdminUserFacingError(caught, "sections").message;
+      if (mayPublish) setError(message);
+      else setListError(message);
       return null;
     } finally {
-      setLoading(false);
+      if (!mayPublish) setLoading(false);
     }
   }, []);
 
@@ -379,7 +395,7 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
       showSuccess(`Section "${section.name}" deleted`);
     } catch (caught) {
       reportError("admin.sections.delete", caught, { sectionId: section.id });
-      setError(toAdminUserFacingError(caught, "sections").message);
+      setListError(toAdminUserFacingError(caught, "sections").message);
     }
   };
 
@@ -401,11 +417,23 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
       return;
     }
 
+    const session = captureSession();
+    // Refuse before the one-shot journal is created: no request has been sent,
+    // so a blocked account must not receive an uncertain-write receipt.
+    if (!isSessionCurrent(session) || isPrivateSessionSuspended(session) || privateReadsBlocked(session)) {
+      setError("Section not saved. Reload the page to check your account access before trying again.");
+      return;
+    }
     const token = editorSaveGuard.start();
+    const epoch = authorizationReadEpoch();
+    const currentEditor = () => editorSaveGuard.isCurrent(token) && isSessionCurrent(session) &&
+      !isPrivateSessionSuspended(session) && !privateReadsBlocked(session) && epoch === authorizationReadEpoch();
     setSubmitting(true);
     setError(null);
+    let writeConfirmed = false;
     try {
-      await configurationWrite.runOnce(async () => {
+      const saved = await configurationWrite.runOnce(async () => {
+        const refresh = captureSectionSaveRefresh(queryClient, dataConnect);
         if (editingSection) {
           // Update existing section
           const ref = updateSectionRef(dataConnect, {
@@ -423,40 +451,58 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
           });
           await executeDataConnectMutation(ref);
         }
+        return refresh;
       });
-      if (!editorSaveGuard.isCurrent(token)) return;
-      const [latestSections] = await Promise.all([
-        fetchSections(),
-        invalidateSectionsForUser(queryClient),
-      ]);
-      if (!editorSaveGuard.isCurrent(token) || latestSections === null) return;
+      writeConfirmed = true;
+      // Shared data outlives this editor. Keep fallible reads outside runOnce so
+      // a refresh failure cannot turn a confirmed write into an uncertain save.
+      await withTimeout(refreshSavedSection(saved), DATA_CONNECT_OPERATION_TIMEOUT_MS,
+        "The section was saved, but loading the saved change timed out. Use Load saved change to try again.");
+      if (!currentEditor()) return;
+      const latestSections = await fetchSections(currentEditor);
+      if (!currentEditor() || latestSections === null) return;
       configurationWrite.acknowledge();
       discardConfigurationDraft();
       setDialogOpen(false);
       navigate("/admin/sections");
       showSuccess(`Section ${editingSection ? "updated" : "created"}`);
     } catch (caught) {
-      if (!editorSaveGuard.isCurrent(token)) return;
+      if (!currentEditor()) return;
       reportError("admin.sections.save", caught, {
         editing: Boolean(editingSection),
       });
-      setError(toAdminUserFacingError(caught, "sections").message);
+      setError(writeConfirmed && caught instanceof OperationTimeoutError
+        ? "Section saved. Loading the saved change timed out. Reconnect and use Load saved change."
+        : toAdminUserFacingError(caught, "sections").message);
     } finally {
-      if (editorSaveGuard.isCurrent(token)) setSubmitting(false);
+      // Releasing this editor's busy state is safe after an authority change;
+      // the saved receipt still requires explicit, freshly authorized recovery.
+      if (editorSaveGuard.isCurrent(token) && isSessionCurrent(session)) setSubmitting(false);
     }
   };
 
   const reconcileConfigurationWrite = async () => {
     if (configurationWrite.pending || !configurationWrite.receipt) return;
-    const token = editorSaveGuard.start();
     const session = captureSession();
-    const current = () => editorSaveGuard.isCurrent(token) && isSessionCurrent(session) && !isPrivateSessionSuspended(session);
+    if (!isSessionCurrent(session) || isPrivateSessionSuspended(session) || privateReadsBlocked(session)) {
+      setError("Reload the page to check your account access before loading the latest sections.");
+      return;
+    }
+    const token = editorSaveGuard.start();
+    const epoch = authorizationReadEpoch();
+    const current = () => editorSaveGuard.isCurrent(token) && isSessionCurrent(session) &&
+      !isPrivateSessionSuspended(session) && !privateReadsBlocked(session) && epoch === authorizationReadEpoch();
+    setSubmitting(true);
     setConfigurationReview(null);
     try {
-      const [latestSections] = await Promise.all([
-        fetchSections(),
-        invalidateSectionsForUser(queryClient),
-      ]);
+      const refresh = captureSectionSaveRefresh(queryClient, dataConnect);
+      const [latestSections] = await withTimeout(Promise.all([
+        fetchSections(current),
+        // Generic invalidation may resolve while TanStack is paused offline.
+        // Recovery must actually finish its authoritative reads before ack.
+        refreshSavedSection(refresh),
+      ]), DATA_CONNECT_OPERATION_TIMEOUT_MS,
+      "Loading the saved section timed out. Reconnect and use Load saved change to try again.");
       if (!current() || latestSections === null) return;
       if (configurationWrite.status === "success") {
         if (!configurationWrite.acknowledgeIfCurrent(configurationWrite.receipt)) return;
@@ -468,8 +514,12 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
     } catch (caught) {
       if (current()) {
         setConfigurationReview(null);
-        setError(toAdminUserFacingError(caught, "sections").message);
+        setError(caught instanceof OperationTimeoutError
+          ? "Loading the latest sections timed out. Reconnect and try again."
+          : toAdminUserFacingError(caught, "sections").message);
       }
+    } finally {
+      if (editorSaveGuard.isCurrent(token) && isSessionCurrent(session)) setSubmitting(false);
     }
   };
   const acknowledgeReviewedConfiguration = (found: boolean) => {
@@ -494,7 +544,7 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
         }
         action={
           !configurationWrite.pending && (
-            <Button onClick={() => void reconcileConfigurationWrite()}>
+            <Button disabled={submitting} onClick={() => void reconcileConfigurationWrite()}>
               {configurationWrite.status === "success"
                 ? "Load saved change"
                 : "Check latest list"}
@@ -678,8 +728,11 @@ export default function ManageSections({ onBack }: ManageSectionsProps) {
         eventsHref={(id) => sectionManagementPath(id, "events")}
         configurationHref={sectionConfigurationPath}
         onBack={onBack}
-        error={error}
-        onDismissError={() => setError(null)}
+        error={error ?? listError}
+        onDismissError={() => {
+          if (error !== null) setError(null);
+          else setListError(null);
+        }}
         loading={loading}
         sections={sections}
         onCreate={handleCreate}

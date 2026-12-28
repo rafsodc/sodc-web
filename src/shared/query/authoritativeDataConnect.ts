@@ -1,6 +1,6 @@
 import { hashKey, queryOptions, type QueryClient } from "@tanstack/react-query";
 import { executeQuery, type DataConnect, type QueryRef } from "firebase/data-connect";
-import { assertSessionCurrent, captureSession, runSessionRead, SessionChangedError } from "../appShell/sessionLifecycle";
+import { assertSessionCurrent, captureSession, runSessionRead, SessionChangedError, type SessionToken } from "../appShell/sessionLifecycle";
 import { authorizationReadEpoch, privateReadsBlocked } from "../auth/authorizationUpdate";
 import { withTimeout } from "../utils/withTimeout";
 import { removeSectionEventSummaries } from "./sectionEventSummaryCache";
@@ -99,17 +99,29 @@ export function dataConnectQueryOptions<Data, Variables>(ref: QueryRef<Data, Var
   return serverQueryOptions(ref);
 }
 
-/** Explicit Refresh/post-write read: cancel older work, refresh both caches, and
- * reject failures or superseded results instead of reporting stale success. */
-export async function refreshDataConnectQuery<Data, Variables>(client: QueryClient, ref: QueryRef<Data, Variables>): Promise<Data> {
-  // Cache notifications can synchronously retire the session or finish an own-
-  // authority update. Never recapture that replacement as this refresh's owner.
+export interface DataConnectRefreshOwner {
+  readonly session: SessionToken;
+  readonly assertCurrent: () => void;
+}
+function captureRefreshOwner(requireUnblocked: boolean): DataConnectRefreshOwner {
   const session = captureSession();
   const epoch = authorizationReadEpoch();
-  const assertOwner = () => {
+  const assertCurrent = () => {
     assertSessionCurrent(session);
-    if (epoch !== authorizationReadEpoch()) throw new SessionChangedError();
+    if (epoch !== authorizationReadEpoch() || (requireUnblocked && privateReadsBlocked(session))) throw new SessionChangedError();
   };
+  assertCurrent();
+  return { session, assertCurrent };
+}
+/** A post-write refresh belongs to the write's owner, even after navigation. */
+export const captureDataConnectRefreshOwner = () => captureRefreshOwner(true);
+
+/** Explicit Refresh/post-write read: cancel older work, refresh both caches, and
+ * reject failures or superseded results instead of reporting stale success. */
+export async function refreshDataConnectQuery<Data, Variables>(client: QueryClient, ref: QueryRef<Data, Variables>, owner?: DataConnectRefreshOwner): Promise<Data> {
+  // Cache notifications can synchronously retire the session or finish an own-
+  // authority update. Never recapture that replacement as this refresh's owner.
+  const { session, assertCurrent: assertOwner } = owner ?? captureRefreshOwner(false);
   assertOwner();
   // Admin event/ticket writes converge on these explicit server refreshes.
   // Retire member summaries first, including when the subsequent read fails.
@@ -136,7 +148,17 @@ export async function refreshDataConnectQuery<Data, Variables>(client: QueryClie
         // explicit refresh belongs to the captured owner; future executions
         // receive their own session/authority checks from runSessionRead.
         return active ? execution : undefined;
-      }), staleTime: 0});
+      }), staleTime: 0, behavior: {
+        // Bind the owner before TanStack emits its fetch notification. An
+        // observer may synchronously replace queryFn during that notification;
+        // the replacement and its retries must still use this fetch's owner.
+        onFetch: context => {
+          if (!active || (execution.signal && execution.signal !== context.signal)) return;
+          assertOwner();
+          execution.signal = context.signal;
+          refreshExecutions.set(context.signal, execution);
+        },
+      }});
     }, session);
   } catch (error) {
     assertOwner();
