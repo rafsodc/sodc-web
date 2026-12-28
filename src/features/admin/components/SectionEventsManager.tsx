@@ -1287,6 +1287,21 @@ export default function SectionEventsManager({
     }
   };
 
+  const finishDeletion = () => {
+    // Mutation ownership ends before refresh, so a later deletion can proceed
+    // while an older refresh runs. Task navigation keeps this event instance;
+    // retire only its old confirmation, never a replacement editor or session.
+    deletionInFlight.current = false;
+    if (!isCurrentEvent()) return;
+    setDeletingEventId(null);
+    setDeletingTicketTypeId(null);
+    if (!isCurrentView()) {
+      setDeleteConfirmationOpen(false);
+      setDeleteError(null);
+    }
+    // Keep deleteTarget for the named confirmation's closing transition.
+  };
+
   const handleDeleteEvent = async (event: EventRow) => {
     setDeletingEventId(event.id);
     setError(null);
@@ -1308,8 +1323,7 @@ export default function SectionEventsManager({
       );
       return;
     } finally {
-      deletionInFlight.current = false;
-      if (isCurrentView()) setDeletingEventId(null);
+      finishDeletion();
     }
 
     if (isCurrentView()) {
@@ -1458,15 +1472,10 @@ export default function SectionEventsManager({
       );
       return;
     } finally {
-      deletionInFlight.current = false;
-      if (isCurrentView()) setDeletingTicketTypeId(null);
+      finishDeletion();
     }
 
-    if (!isCurrentView()) {
-      await Promise.all([refetchEventDetail(), refetchEvents()]);
-      return;
-    }
-    setDeleteConfirmationOpen(false);
+    if (isCurrentView()) setDeleteConfirmationOpen(false);
     await refreshSavedChange("Ticket type deleted", () =>
       Promise.all([refetchEventDetail(), refetchEvents()]),
     );

@@ -4,10 +4,11 @@
 
 The close-out audit located administration deletion/recovery coverage but lacked
 an integrated successful ticket-type deletion followed by warm Home, section and
-member booking visits. This regression fills that named evidence gap for the
-assertions below. The existing runtime passes those assertions, but review also
-found the separate runtime defects recorded below. No application, permission,
-verification, dependency or deployment behavior is changed.
+member booking visits. The merged #771 regression filled that named evidence
+gap for the original three cases below. Review of #771 also found deletion
+lifecycle defects. This separate #650 candidate changes the shared runtime
+cleanup and adds five offline regressions for those defects. It has not been
+deployed.
 
 The permanent suite is
 [`TicketDeletion.departedFreshness.test.tsx`](../../src/features/admin/components/__tests__/TicketDeletion.departedFreshness.test.tsx).
@@ -26,17 +27,17 @@ fail closed. Local test runs also deny network access with macOS `sandbox-exec`.
    actual administration confirmation controls, hold its response, and leave
    administration before committing. Verify that summaries are retired while
    deletion is pending, each administrative event read refreshes once after the
-   departed commit,
-   and a cache-preferring installed-SDK event read sees the remaining ticket
-   without another transport read. Return through real Home/section/event links:
+   departed commit, and a cache-preferring installed-SDK event read sees the
+   remaining ticket without another transport read. Return through real Home/section/event links:
    the deleted choice is absent, the surviving eligible choice is selected, and
    the unrelated dietary draft remains. Exactly one deletion is dispatched.
 2. While deletion is held, replace its administration route with a new ticket
    editor. The old completion refreshes the catalogue while leaving the new
    title, price, selected access group, open editor and enabled Save intact. The
-   test awaits the real refresh promises and observes another 600 virtual ms for
-   MUI exit transitions before checking those fields. It never saves the new
-   draft and does not establish that the old deletion confirmation is closed.
+   test awaits the real refresh promises and observes another 600 virtual ms
+   before checking those fields. It never saves the new draft. This original
+   case establishes preservation of the replacement draft; the added lifecycle
+   cases below establish that the old deletion confirmation is closed.
 3. Retire the original session while its deletion is held. Mount a replacement
    session with a fresh query client, verify its booking draft starts empty,
    enter a separate draft, and warm its caches. The remote deletion still
@@ -44,45 +45,69 @@ fail closed. Local test runs also deny network access with macOS `sandbox-exec`.
    Through a further 600 virtual ms, no follow-up reads or changes to replacement
    query caches, shared SDK detail/list cache or draft are observed. The fresh
    QueryClient is isolated by setup; the SDK instance remains shared. This
-   bounded observation does not exclude arbitrarily late scheduled work.
+   bounded observation advances `setTimeout` timers only. It does not establish
+   real-browser transition timing or exclude arbitrarily late scheduled work.
+
+The same limitation applies to the 600 virtual ms in case 2: it is a bounded
+`setTimeout` observation, not a browser paint or transition-timing assertion.
+
+Five added cases exercise same-event task departure while a deletion is held:
+
+- Ticket-type deletion succeeds after a replacement ticket editor opens.
+- Event deletion succeeds after a replacement event editor opens.
+- Ticket-type deletion returns a domain rejection after a replacement ticket
+  editor opens.
+- Event deletion returns a domain rejection after a replacement event editor
+  opens.
+- Ticket-type deletion succeeds, then its departed administrative refresh fails
+  while the replacement ticket editor remains open.
+
+These cases check that the old confirmation is released, the replacement editor
+and its draft survive, and the single-mutation lock is released. The rejection
+cases discard the departed operation's error. The failed-refresh case also
+checks that the rejection is consumed without a stale toast or retry action in
+the replacement editor. No deletion is retried.
 
 Home and section summaries do not contain ticket choices. Their event cards
 remain valid; the test does not manufacture a card change or require an extra
 post-commit summary request while Home is mounted. The deleted-category proof
 comes from real member event reads and the booking catalogue on return.
 
-## Existing runtime defects found during review
+## Runtime lifecycle fix in this candidate
 
-Review probes reproduced a stuck deletion confirmation after same-event task
-navigation while deletion is pending. The production page preserves the same
-manager instance across task changes. On success or rejection, the departed
-handler can leave the confirmation open with its controls disabled; it can sit
-behind the replacement editor and reappear when that editor closes. Case 2
-proves preservation of the replacement draft, not a clean dialog lifecycle for
-the entire page.
+Review of #771 reproduced a stuck deletion confirmation after same-event task
+navigation while deletion was pending. The page preserves the same manager
+instance across task changes, so the departed handler could leave its disabled
+confirmation behind the replacement editor. A failed administrative refresh
+after departure could also reject without being handled. Those historical
+defects are addressed by this candidate, rather than by the merged #771 tests.
 
-A failed administrative refresh after departure can also reject without being
-handled. The new cases model successful refresh replies and do not establish
-failure recovery for that branch. Both findings predate this test-only change
-and need a separate runtime fix and regressions; neither is fixed here. The
-similar event-deletion path has not been reproduced by these tests.
+Both event- and ticket-type deletion handlers now share `finishDeletion`. It
+releases the single-mutation lock before refresh. Cleanup applies only while
+the originating event and session remain current (`isCurrentEvent`); after task
+departure it closes the old delete confirmation without changing the replacement
+editor, its draft or navigation. The deletion target remains available during
+the MUI exit transition.
+
+Ticket-type refresh always uses the existing `refreshSavedChange` path, which
+consumes departed refresh failures without showing a stale toast or retry
+action to the replacement editor. A domain-rejected deletion retains the
+existing error when its view is still current. After departure, that error is
+discarded and the old confirmation is released. Neither branch retries the
+deletion.
 
 ## Discrimination and limits
 
-Seven serial mutation controls remove summary retirement, skip the departed
-detail refresh, clear dietary text when replacing a deleted ticket selection,
-remove the post-operation session fence, substitute a second detail refresh for
-the list refresh, close the replacement editor after refreshing, or queue an
-old-session SDK read after 50 ms. Each produces a relevant assertion failure in
-this suite, with no test timeout. Every mutated runtime file is restored byte
-for byte afterward.
-
-Local validation on Node 24.22.0: all three new cases and all **214 tests in six
-related suites** pass under network denial and the warning-failing wrapper. The
-related suites cover administration freshness/deletion, section read selection,
-booking-data freshness and session drafts. Root lint and TypeScript (`tsc -b`)
-also pass. This does not claim a rerun of full frontend coverage or browser/CI
-suites.
+Against the pre-fix runtime, the five added lifecycle cases fail while the three
+original cases pass. The final candidate passes all eight cases. Five serial
+fault controls (exact-URL cleanup, leaving the old modal open, restoring the raw
+departed refresh, retaining the mutation lock, and closing replacement editors)
+all fail at relevant assertions without a test timeout. The runtime is restored
+byte for byte after each control. Root lint and the frontend TypeScript/Vite
+build pass under the warning-failing wrapper, with the existing Firebase
+mixed-import build notice. On Node 24.22.0, full frontend coverage passes:
+**170 files / 1,962 tests**, with **88.25% line coverage** and all configured
+thresholds met. No browser or live-service acceptance is claimed.
 
 This is an offline administrator-session journey with synthetic successful
 access replies, not a backend authorization or live-service test. Existing
@@ -91,6 +116,6 @@ establish cross-device push updates, every mutation/role combination, browser
 paint timing or a performance improvement. No booking is submitted, no payment
 or email is produced, and no deployment is included.
 
-#650 remains open for the named section-purpose/group and managed-ticket
-administration consumer assertions and the deletion-lifecycle follow-up above.
+#650 remains open for the broader section-purpose/group and managed-ticket
+administration consumer assertions.
 The global mutation-freshness criterion is not completed by this suite alone.
