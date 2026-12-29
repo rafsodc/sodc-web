@@ -1,7 +1,7 @@
-import type { ComponentProps } from "react";
+import { useState, type ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import { fireEvent, render, screen, within } from "../../../test-utils";
+import { fireEvent, render, screen, waitFor, within } from "../../../test-utils";
 import ConfirmationDialog from "../ConfirmationDialog";
 
 const title = "Delete section";
@@ -24,6 +24,25 @@ function backdrop(dialog: HTMLElement) {
 }
 
 describe("ConfirmationDialog", () => {
+  it("keeps normal automatic focus return for callers that do not opt out", async () => {
+    function OrdinaryConfirmation() {
+      const [open, setOpen] = useState(false);
+      return <>
+        <button onClick={() => setOpen(true)}>Open ordinary confirmation</button>
+        <ConfirmationDialog open={open} title={title} onConfirm={vi.fn()} onCancel={() => setOpen(false)}>
+          {consequence}
+        </ConfirmationDialog>
+      </>;
+    }
+    render(<OrdinaryConfirmation />);
+    const user = userEvent.setup();
+    const opener = screen.getByRole("button", { name: "Open ordinary confirmation" });
+    await user.click(opener);
+    await user.click(within(screen.getByRole("dialog", { name: title })).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument());
+    expect(opener).toHaveFocus();
+  });
+
   it("names and describes the dialog and initially focuses Cancel", () => {
     show();
 

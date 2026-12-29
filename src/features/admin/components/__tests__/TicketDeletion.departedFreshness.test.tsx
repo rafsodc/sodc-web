@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { setImmediate } from "node:timers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { deleteApp, initializeApp, type FirebaseApp } from "firebase/app";
@@ -17,7 +18,7 @@ import { useGetSectionsForUser } from "../../../../shared/query/authoritativeHoo
 import { dataConnectQueryOptions } from "../../../../shared/query/authoritativeDataConnect";
 import * as authoritativeDataConnect from "../../../../shared/query/authoritativeDataConnect";
 import { getFreshSectionEventSummaries } from "../../../../shared/query/sectionEventSummaryCache";
-import { eventManagementPath, memberEventPath, sectionPath, ticketEditorPath } from "../../../../shared/navigation/sectionRoutes";
+import { eventEditorPath, eventManagementPath, memberEventPath, sectionManagementPath, sectionPath, ticketEditorPath } from "../../../../shared/navigation/sectionRoutes";
 import { captureSession, createSessionLifecycle, installSessionRuntime, isSessionCurrent, SessionChangedError } from "../../../../shared/appShell/sessionLifecycle";
 import * as execution from "../../../../shared/query/dataConnectExecution";
 
@@ -69,7 +70,10 @@ let event: {
   maxGuestsWithoutModeratorApproval: number;
 };
 let releaseDeletion: (() => void) | undefined;
+let rejectDeletion: ((error: Error) => void) | undefined;
 let pendingDeletion: Promise<unknown> | undefined;
+let eventExists: boolean;
+let failingRead: { name: string; error: Error } | undefined;
 const clients = new Set<QueryClient>();
 const owners = new Set<ReturnType<typeof createSessionLifecycle>>();
 const read = vi.fn();
@@ -101,7 +105,8 @@ function MemberSection() {
   return <main aria-label="Member section"><SectionDetail sectionId={sectionId!} eventId={eventId} onBack={() => navigateFrame("/")} /></main>;
 }
 function AdminEvent() {
-  return <SectionEventsManager sectionId={SECTION_ID} sectionName={SECTION_NAME} initialEventId={EVENT_ID} routeControlled onBack={() => navigateFrame("/")} />;
+  const { eventId } = useParams();
+  return <SectionEventsManager sectionId={SECTION_ID} sectionName={SECTION_NAME} initialEventId={eventId} routeControlled onBack={() => navigateFrame("/")} />;
 }
 function Journey() {
   const navigate = useNavigate();
@@ -112,6 +117,7 @@ function Journey() {
     <Route path="/sections/:sectionId" element={<MemberSection />} />
     <Route path="/sections/:sectionId/events/:eventId" element={<MemberSection />} />
     <Route path="/sections/:sectionId/manage/events/:eventId" element={<AdminEvent />} />
+    <Route path="/sections/:sectionId/manage/events" element={<AdminEvent />} />
     <Route path="/elsewhere" element={<p>Outside administration</p>} />
   </Routes>;
 }
@@ -125,7 +131,8 @@ beforeEach(() => {
   vi.spyOn(authoritativeDataConnect, "refreshDataConnectQuery");
   vi.stubGlobal("fetch", unexpectedFetch);
   vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(unexpectedXhr);
-  clients.clear(); owners.clear(); releaseDeletion = undefined; pendingDeletion = undefined;
+  clients.clear(); owners.clear(); releaseDeletion = undefined; rejectDeletion = undefined; pendingDeletion = undefined;
+  eventExists = true; failingRead = undefined;
   ticketTypes = [ticket(DELETED_ID, DELETED_TITLE, 0), ticket(RETAINED_ID, RETAINED_TITLE, 1)];
   const tomorrow = Date.now() + 86_400_000;
   event = {
@@ -140,6 +147,7 @@ beforeEach(() => {
   app = initializeApp({ projectId: "offline-ticket-deletion", apiKey: "fake" });
   context.dc = getDataConnect(app, connectorConfig);
   read.mockImplementation(async (name: string, variables: Record<string, unknown>) => {
+    if (name === failingRead?.name) throw failingRead.error;
     if (name === "GetEventById") expect(variables).toEqual({ id: EVENT_ID });
     if (name === "GetEventsForSection" || name === "GetSectionAnnouncementOptOut") expect(variables).toEqual({ sectionId: SECTION_ID });
     if (name === "GetMyBookingsForEvent") expect(variables).toEqual({ eventId: EVENT_ID });
@@ -150,21 +158,23 @@ beforeEach(() => {
       case "GetCurrentUser": data = { user: { id: context.uid, firstName: "Synthetic", lastName: "Member", email: "synthetic@example.invalid", membershipStatus: MembershipStatus.REGULAR } }; break;
       case "GetMyBookingsForEvent": data = { user: { id: context.uid, bookings: [], bookingTicketOrders: [] } }; break;
       case "GetSectionAnnouncementOptOut": data = { sectionAnnouncementOptOut: null }; break;
-      case "GetEventsForSection": data = { section: { id: SECTION_ID, events: [event] } }; break;
-      case "GetEventById": data = { event: currentEvent() }; break;
+      case "GetEventsForSection": data = { section: { id: SECTION_ID, events: eventExists ? [event] : [] } }; break;
+      case "GetEventById": data = { event: eventExists ? currentEvent() : null }; break;
       case "ListSectionTicketAccessGroups": data = { userGroups: [group] }; break;
       default: throw new Error(`Unmodelled ticket freshness read: ${name}`);
     }
     return { data: copy(data), extensions: {} };
   });
   write.mockImplementation((name: string, variables: { id: string }) => {
-    if (name !== "DeleteTicketType" || variables.id !== DELETED_ID) throw new Error("Only the unused ticket deletion is allowed");
-    pendingDeletion = new Promise(resolve => {
+    if (!((name === "DeleteTicketType" && variables.id === DELETED_ID) || (name === "DeleteEvent" && variables.id === EVENT_ID))) throw new Error("Only the modelled unused ticket/event deletion is allowed");
+    pendingDeletion = new Promise((resolve, reject) => {
       releaseDeletion = () => {
-        releaseDeletion = undefined;
-        ticketTypes = ticketTypes.filter(row => row.id !== variables.id);
-        resolve({ data: { ticketType_delete: { id: variables.id } }, extensions: {} });
+        releaseDeletion = undefined; rejectDeletion = undefined;
+        if (name === "DeleteEvent") eventExists = false;
+        else ticketTypes = ticketTypes.filter(row => row.id !== variables.id);
+        resolve({ data: { [name === "DeleteEvent" ? "event_delete" : "ticketType_delete"]: { id: variables.id } }, extensions: {} });
       };
+      rejectDeletion = error => { releaseDeletion = undefined; rejectDeletion = undefined; reject(error); };
     });
     return pendingDeletion;
   });
@@ -173,9 +183,9 @@ beforeEach(() => {
   };
   callable.mockImplementation(async (name: string, args: { sectionId?: string; eventId?: string }) => {
     switch (name) {
-      case "getSectionEventsForUser": expect(args.sectionId).toBe(SECTION_ID); return { data: copy({ events: [event] }) };
+      case "getSectionEventsForUser": expect(args.sectionId).toBe(SECTION_ID); return { data: copy({ events: eventExists ? [event] : [] }) };
       case "getSectionForUser": expect(args.sectionId).toBe(SECTION_ID); return { data: copy({ section, hasAccess: true, canModerate: true }) };
-      case "getEventForUser": expect(args.eventId).toBe(EVENT_ID); return { data: { event: currentEvent() } };
+      case "getEventForUser": expect(args.eventId).toBe(EVENT_ID); return { data: { event: eventExists ? currentEvent() : null } };
       default: throw new Error(`Unmodelled ticket freshness callable: ${name}`);
     }
   });
@@ -186,7 +196,7 @@ afterEach(async () => {
     cleanup();
     owners.forEach(lifecycle => lifecycle.retire());
     releaseDeletion?.();
-    await pendingDeletion;
+    await pendingDeletion?.catch(() => undefined);
     clients.forEach(client => client.clear());
     uninstallRuntime();
     await deleteApp(app);
@@ -222,32 +232,46 @@ async function warmJourney() {
   expect(getFreshSectionEventSummaries(queryClient, SECTION_ID)?.events[0].id).toBe(EVENT_ID);
   return mounted;
 }
-async function startDeletion() {
-  await act(async () => navigateFrame(eventManagementPath(SECTION_ID, EVENT_ID, "tickets")));
-  await userEvent.setup().click(await screen.findByRole("button", { name: `Delete ${DELETED_TITLE}` }));
-  await userEvent.setup().click(within(screen.getByRole("dialog", { name: "Delete ticket type?" })).getByRole("button", { name: "Delete" }));
+async function openDeletion(kind: "event" | "ticket type") {
+  await act(async () => navigateFrame(kind === "event" ? sectionManagementPath(SECTION_ID, "events") : eventManagementPath(SECTION_ID, EVENT_ID, "tickets")));
+  const opener = await screen.findByRole("button", { name: `Delete ${kind === "event" ? EVENT_TITLE : DELETED_TITLE}` });
+  await userEvent.setup().click(opener);
+  return opener;
+}
+async function startDeletion(kind: "event" | "ticket type" = "ticket type") {
+  await openDeletion(kind);
+  await userEvent.setup().click(within(screen.getByRole("dialog", { name: `Delete ${kind}?` })).getByRole("button", { name: "Delete" }));
   await waitFor(() => expect(write).toHaveBeenCalledOnce());
-  expect(write.mock.calls[0]).toEqual(["DeleteTicketType", { id: DELETED_ID }]);
+  expect(write.mock.calls[0]).toEqual([kind === "event" ? "DeleteEvent" : "DeleteTicketType", { id: kind === "event" ? EVENT_ID : DELETED_ID }]);
   expect(ticketTypes.map(row => row.id)).toContain(DELETED_ID);
   // This observable retirement is required even if the transport later rejects.
   expect(getFreshSectionEventSummaries(queryClient, SECTION_ID)).toBeUndefined();
 }
-async function settleDeletion() {
+async function settleDeletion(options: { writeError?: Error; refreshError?: Error } = {}) {
   await act(async () => {
-    releaseDeletion!();
-    await pendingDeletion;
+    if (options.writeError) rejectDeletion!(options.writeError);
+    else releaseDeletion!();
+    await pendingDeletion?.catch(error => { expect(error).toBe(options.writeError); });
     // Observe the actual session-wrapped write and real refresh promises, not
     // just the earlier transport resolution or a transient rendered snapshot.
     await settleObservedPromise(vi.mocked(execution.executeDataConnectMutation).mock.results[0].value.catch((error: unknown) => {
+      if (options.writeError) { expect(error).toBe(options.writeError); return; }
       if (!(error instanceof SessionChangedError)) throw error;
     }));
-    await settleObservedPromise(Promise.all(vi.mocked(authoritativeDataConnect.refreshDataConnectQuery).mock.results.map(result => result.value)));
-    if (vi.isFakeTimers()) {
-      // Let MUI exit transitions and short queued callbacks complete. This is
-      // a bounded virtual observation, not a claim about arbitrarily late work.
-      await vi.advanceTimersByTimeAsync(600);
-    }
+    const refreshes = vi.mocked(authoritativeDataConnect.refreshDataConnectQuery).mock.results.map(result => result.value);
+    if (options.refreshError) {
+      await settleObservedPromise(Promise.allSettled(refreshes).then(results => {
+        const failures = results.filter(result => result.status === "rejected");
+        expect(failures).toHaveLength(1);
+        expect(failures[0].reason).toBe(options.refreshError);
+      }));
+    } else await settleObservedPromise(Promise.all(refreshes));
   });
+  if (vi.isFakeTimers()) {
+    // First commit React's settlement updates, then let their MUI exit timers
+    // run. This is a bounded setTimeout observation, not arbitrary future work.
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  }
 }
 async function settleObservedPromise(promise: Promise<unknown>) {
   if (!vi.isFakeTimers()) { await promise; return; }
@@ -268,6 +292,30 @@ const adminReadCounts = () => ({
   detail: read.mock.calls.filter(([name]) => name === "GetEventById").length,
   list: read.mock.calls.filter(([name]) => name === "GetEventsForSection").length,
 });
+
+async function openReplacementDraft(kind: "event" | "ticket type") {
+  await act(async () => navigateFrame(kind === "event" ? eventEditorPath(SECTION_ID) : ticketEditorPath(SECTION_ID, EVENT_ID)));
+  const dialog = await screen.findByRole("dialog", { name: kind === "event" ? "Add event" : "Add ticket type" });
+  fireEvent.change(within(dialog).getByLabelText(/^title/i), { target: { value: `Unrelated ${kind} draft` } });
+  if (kind === "ticket type") {
+    fireEvent.change(within(dialog).getByLabelText(/^price/i), { target: { value: "17" } });
+    const user = userEvent.setup();
+    await user.click(within(dialog).getByRole("combobox", { name: /access group/i }));
+    await user.click(await screen.findByRole("option", { name: group.name }));
+  } else fireEvent.change(within(dialog).getByLabelText(/^location/i), { target: { value: "Unrelated draft location" } });
+  return dialog;
+}
+
+function expectReplacementDraft(kind: "event" | "ticket type", suffix = "") {
+  const dialog = screen.getByRole("dialog", { name: kind === "event" ? "Add event" : "Add ticket type" });
+  expect(dialog).toBeVisible();
+  expect(within(dialog).getByLabelText(/^title/i)).toHaveValue(`Unrelated ${kind} draft${suffix}`);
+  if (kind === "ticket type") {
+    expect(within(dialog).getByLabelText(/^price/i)).toHaveValue(17);
+    expect(within(dialog).getByRole("combobox", { name: /access group/i })).toHaveValue(group.name);
+  } else expect(within(dialog).getByLabelText(/^location/i)).toHaveValue("Unrelated draft location");
+  expect(within(dialog).getByRole("button", { name: "Save" })).toBeEnabled();
+}
 
 describe("ticket deletion after leaving administration", () => {
   it("refreshes warm Home → section → booking and preserves the remaining draft without replaying deletion", async () => {
@@ -355,6 +403,133 @@ describe("ticket deletion after leaving administration", () => {
     expect(screen.getByRole("textbox", { name: "Dietary requirements" })).toHaveValue("Replacement member draft");
     expect(read).toHaveBeenCalledTimes(readsBefore);
     expect(callable).toHaveBeenCalledTimes(callablesBefore);
+    expect(write).toHaveBeenCalledOnce();
+  }, 20_000);
+});
+
+describe("departed deletion confirmation lifecycle", () => {
+  it.each(["event", "ticket type"] as const)("closes the settled %s confirmation without closing or changing a replacement draft", async kind => {
+    await warmJourney();
+    await startDeletion(kind);
+    await openReplacementDraft(kind);
+    const title = screen.getByLabelText(/^title/i);
+    act(() => title.focus());
+    expect(title).toHaveFocus();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
+    await settleDeletion();
+    expect(screen.queryByRole("dialog", { name: `Delete ${kind}?`, hidden: true })).not.toBeInTheDocument();
+    expectReplacementDraft(kind);
+    expect(title).toHaveFocus();
+    await act(async () => { await settleObservedPromise(userEvent.setup().keyboard(" continued")); });
+    expectReplacementDraft(kind, " continued");
+    expect(kind === "event" ? eventExists : ticketTypes.some(row => row.id === DELETED_ID)).toBe(false);
+    expect(write).toHaveBeenCalledOnce();
+    // Closing the replacement must not uncover a second, stuck confirmation.
+    act(() => fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" })));
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument();
+    expect(write).toHaveBeenCalledOnce();
+  }, 20_000);
+
+  it.each(["event", "ticket type"] as const)("releases a departed rejected %s confirmation without refreshing, retrying or changing the replacement draft", async kind => {
+    await warmJourney();
+    await startDeletion(kind);
+    await openReplacementDraft(kind);
+    const title = screen.getByLabelText(/^title/i);
+    act(() => title.focus());
+    expect(title).toHaveFocus();
+    const readsBefore = adminReadCounts();
+    const failure = new Error(kind === "event" ? "EVENT_HAS_TICKETS" : "TICKET_TYPE_IN_USE");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
+    await settleDeletion({ writeError: failure });
+    await expect(vi.mocked(execution.executeDataConnectMutation).mock.results[0].value).rejects.toBe(failure);
+    expect(screen.queryByRole("dialog", { name: `Delete ${kind}?`, hidden: true })).not.toBeInTheDocument();
+    expectReplacementDraft(kind);
+    expect(title).toHaveFocus();
+    await act(async () => { await settleObservedPromise(userEvent.setup().keyboard(" continued")); });
+    expectReplacementDraft(kind, " continued");
+    expect(adminReadCounts()).toEqual(readsBefore);
+    expect(eventExists).toBe(true);
+    expect(ticketTypes.map(row => row.id)).toEqual([DELETED_ID, RETAINED_ID]);
+    expect(write).toHaveBeenCalledOnce();
+    // A fresh confirmation is usable after the rejection; the old lock must
+    // remain held only for its own mutation, never for the abandoned dialog.
+    await act(async () => navigateFrame(kind === "event" ? sectionManagementPath(SECTION_ID, "events") : eventManagementPath(SECTION_ID, EVENT_ID, "tickets")));
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    act(() => fireEvent.click(screen.getByRole("button", { name: `Delete ${kind === "event" ? EVENT_TITLE : DELETED_TITLE}` })));
+    const fresh = screen.getByRole("dialog", { name: `Delete ${kind}?` });
+    expect(within(fresh).getByRole("button", { name: "Delete" })).toBeEnabled();
+    expect(within(fresh).getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(write).toHaveBeenCalledOnce();
+  }, 20_000);
+
+  it.each(["event", "ticket type"] as const)("consumes a failed departed %s refresh without an unhandled rejection or replay, and fresh member reads still work", async kind => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      await warmJourney();
+      await startDeletion(kind);
+      await openReplacementDraft(kind);
+      const failure = new Error("Synthetic post-delete detail read failure");
+      failingRead = { name: kind === "event" ? "GetEventsForSection" : "GetEventById", error: failure };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
+      await settleDeletion({ refreshError: failure });
+      // Node reports an unhandled async event-handler rejection at a host-turn
+      // boundary; do not replace that observation with an immediate negative.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+      const failedKey = kind === "event" ? dataConnectQueryOptions(getEventsForSectionRef(context.dc, { sectionId: SECTION_ID })).queryKey : detailKey();
+      expect(queryClient.getQueryState(failedKey)?.isInvalidated).toBe(true);
+      expect(screen.queryByRole("dialog", { name: `Delete ${kind}?`, hidden: true })).not.toBeInTheDocument();
+      expectReplacementDraft(kind);
+      expect(screen.queryByRole("button", { name: "Retry refresh", hidden: true })).not.toBeInTheDocument();
+      expect(screen.queryByText(kind === "event" ? `Event "${EVENT_TITLE}" deleted` : "Ticket type deleted", { exact: true })).not.toBeInTheDocument();
+      expect(write).toHaveBeenCalledOnce();
+      failingRead = undefined;
+      vi.useRealTimers();
+      await act(async () => navigateFrame("/"));
+      if (kind === "ticket type") {
+        await homeToBooking();
+        expect(screen.queryByRole("radio", { name: new RegExp(DELETED_TITLE) })).not.toBeInTheDocument();
+        expect(screen.getByRole("textbox", { name: "Dietary requirements" })).toHaveValue(DIETARY_DRAFT);
+      } else {
+        const home = await screen.findByRole("main", { name: "Member Home" });
+        await within(home).findByText(/^Nothing in the diary yet/);
+        expect(within(home).queryByText(EVENT_TITLE)).not.toBeInTheDocument();
+      }
+      expect(write).toHaveBeenCalledOnce();
+    } finally { process.off("unhandledRejection", unhandled); }
+  }, 20_000);
+
+  it.each([
+    ["event", "Cancel"], ["event", "Escape"],
+    ["ticket type", "Cancel"], ["ticket type", "Escape"],
+  ] as const)("returns focus to the surviving %s opener after ordinary %s", async (kind, action) => {
+    await warmJourney();
+    const opener = await openDeletion(kind);
+    const dialog = screen.getByRole("dialog", { name: `Delete ${kind}?` });
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    const user = userEvent.setup();
+    if (action === "Cancel") await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    else await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument());
+    expect(opener).toHaveFocus();
+    expect(write).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it.each(["event", "ticket type"] as const)("keeps a current-view rejected %s confirmation usable through its transition window", async kind => {
+    await warmJourney();
+    await startDeletion(kind);
+    const failure = new Error(kind === "event" ? "EVENT_HAS_TICKETS" : "TICKET_TYPE_IN_USE");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
+    await settleDeletion({ writeError: failure });
+    const dialog = screen.getByRole("dialog", { name: `Delete ${kind}?` });
+    expect(dialog).toBeVisible();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(kind === "event"
+      ? "This event cannot be deleted because tickets already exist."
+      : "This ticket type cannot be deleted because tickets already exist.");
+    expect(within(dialog).getByRole("button", { name: "Delete" })).toBeEnabled();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeEnabled();
     expect(write).toHaveBeenCalledOnce();
   }, 20_000);
 });

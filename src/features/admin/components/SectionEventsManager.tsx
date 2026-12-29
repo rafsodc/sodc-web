@@ -379,6 +379,11 @@ export default function SectionEventsManager({
   const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deletionInFlight = useRef(false);
+  const deletionFocus = useRef<{
+    request: DeleteTarget;
+    opener: HTMLElement | null;
+    isCurrent: () => boolean;
+  } | null>(null);
 
   // Ticket types: which event we're managing ticket types for
   const [localEventId, setLocalEventId] = useState<string | null>(
@@ -1287,6 +1292,21 @@ export default function SectionEventsManager({
     }
   };
 
+  const finishDeletion = () => {
+    // Mutation ownership ends before refresh, so a later deletion can proceed
+    // while an older refresh runs. Task navigation keeps this event instance;
+    // retire only its old confirmation, never a replacement editor or session.
+    deletionInFlight.current = false;
+    if (!isCurrentEvent()) return;
+    setDeletingEventId(null);
+    setDeletingTicketTypeId(null);
+    if (!isCurrentView()) {
+      setDeleteConfirmationOpen(false);
+      setDeleteError(null);
+    }
+    // Keep deleteTarget for the named confirmation's closing transition.
+  };
+
   const handleDeleteEvent = async (event: EventRow) => {
     setDeletingEventId(event.id);
     setError(null);
@@ -1308,8 +1328,7 @@ export default function SectionEventsManager({
       );
       return;
     } finally {
-      deletionInFlight.current = false;
-      if (isCurrentView()) setDeletingEventId(null);
+      finishDeletion();
     }
 
     if (isCurrentView()) {
@@ -1458,15 +1477,10 @@ export default function SectionEventsManager({
       );
       return;
     } finally {
-      deletionInFlight.current = false;
-      if (isCurrentView()) setDeletingTicketTypeId(null);
+      finishDeletion();
     }
 
-    if (!isCurrentView()) {
-      await Promise.all([refetchEventDetail(), refetchEvents()]);
-      return;
-    }
-    setDeleteConfirmationOpen(false);
+    if (isCurrentView()) setDeleteConfirmationOpen(false);
     await refreshSavedChange("Ticket type deleted", () =>
       Promise.all([refetchEventDetail(), refetchEvents()]),
     );
@@ -1474,9 +1488,33 @@ export default function SectionEventsManager({
 
   const requestDeletion = (target: DeleteTarget) => {
     if (deletionInFlight.current) return;
+    const request: DeleteTarget = { ...target };
+    deletionFocus.current = {
+      request,
+      opener: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      isCurrent: isCurrentView,
+    };
     setDeleteError(null);
-    setDeleteTarget(target);
+    setDeleteTarget(request);
     setDeleteConfirmationOpen(true);
+  };
+
+  const restoreDeletionFocus = (request: DeleteTarget | null, root: HTMLDivElement | null) => {
+    const captured = deletionFocus.current;
+    if (deleteConfirmationOpen || !captured || captured.request !== request) return;
+    deletionFocus.current = null;
+    const opener = captured.opener;
+    if (!captured.isCurrent() || !opener?.isConnected || opener.matches(":disabled")) return;
+    const doc = opener.ownerDocument;
+    const active = doc.activeElement;
+    // A different editor may already own focus, even without a URL change.
+    if (active !== doc.body && active !== doc.documentElement && (!active || !root?.contains(active))) return;
+    for (let element: HTMLElement | null = opener; element; element = element.parentElement) {
+      const style = doc.defaultView?.getComputedStyle(element);
+      if (element.hidden || element.hasAttribute("inert") || element.getAttribute("aria-hidden") === "true" ||
+        style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return;
+    }
+    opener.focus({ preventScroll: true });
   };
 
   const cancelDeletion = () => {
@@ -1498,6 +1536,10 @@ export default function SectionEventsManager({
   const deleteConfirmation = (
     <ConfirmationDialog
       open={deleteConfirmationOpen}
+      // MUI captures this at opening. Restoring to a departed task's hidden
+      // Delete button would steal keystrokes from the replacement editor.
+      disableRestoreFocus
+      onExited={root => restoreDeletionFocus(deleteTarget, root)}
       title={
         deleteTarget?.kind === "event" ? "Delete event?" : "Delete ticket type?"
       }
