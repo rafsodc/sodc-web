@@ -7,8 +7,9 @@ import {
 } from "@dataconnect/generated";
 import SectionDetail from "../SectionDetail";
 import type {
-  EventForUserResponse, SectionForUserResponse,
+  EventForUserResponse, GetSectionMembersMergedResponse, SectionEventsForUserResponse, SectionForUserResponse,
 } from "../../../../shared/utils/firebaseFunctions/sectionAccess";
+import type { SectionMember } from "../../utils/sectionHelpers";
 import {
   captureSession, createSessionLifecycle, installSessionRuntime, isSessionCurrent,
   type SessionLifecycle,
@@ -28,6 +29,7 @@ const navigation = vi.hoisted(() => ({
   revision: 0,
 }));
 const detailRenders = vi.hoisted(() => vi.fn());
+const contentRenders = vi.hoisted(() => ({ members: vi.fn(), events: vi.fn() }));
 
 vi.mock("firebase/functions", () => ({
   httpsCallable: (_functions: unknown, name: keyof typeof transport) => {
@@ -53,8 +55,26 @@ vi.mock("../AnnouncementOptOutToggle", () => ({ default: () => null }));
 // normally. The separate SDK journey exercises real navigation and booking UI.
 vi.mock("../SectionDetailViews", () => ({
   SectionDescriptionHeader: () => null,
-  SectionMembersView: () => <p>Member directory</p>,
-  SectionEventsListView: () => <p>Events list</p>,
+  SectionMembersView: ({ paginatedMembers, loading, isError }: {
+    paginatedMembers: SectionMember[]; loading: boolean; isError: boolean;
+  }) => {
+    contentRenders.members({ names: paginatedMembers.map(member => member.firstName), loading, isError });
+    return <section aria-label="Member directory">
+      {loading && <p>Directory loading</p>}
+      {isError && <p>Directory read failed</p>}
+      {paginatedMembers.map(member => <p key={member.userId}>{member.firstName} {member.lastName}</p>)}
+    </section>;
+  },
+  SectionEventsListView: ({ events, loading, isError }: {
+    events: SectionEventsForUserResponse["events"]; loading: boolean; isError: boolean;
+  }) => {
+    contentRenders.events({ titles: events.map(event => event.title), loading, isError });
+    return <section aria-label="Events list">
+      {loading && <p>Events loading</p>}
+      {isError && <p>Events read failed</p>}
+      {events.map(event => <p key={event.id}>{event.title}</p>)}
+    </section>;
+  },
   SectionEventDetailView: ({ event, loading, isError }: {
     event: EventForUserResponse["event"]; loading: boolean; isError: boolean;
   }) => {
@@ -96,9 +116,9 @@ function accessSnapshot(allowed: boolean, unrelatedName = "Other section"): GetS
     allUserGroups: [],
   };
 }
-function metadata(canModerate = false): SectionForUserResponse {
+function metadata(canModerate = false, type: SectionType = SectionType.EVENTS): SectionForUserResponse {
   return {
-    section: { id: SECTION_ID, name: "Current section", type: SectionType.EVENTS, description: "", purposeLinks: [] },
+    section: { id: SECTION_ID, name: "Current section", type, description: "", purposeLinks: [] },
     hasAccess: true, canModerate,
   };
 }
@@ -113,16 +133,25 @@ function eventResult(title = EVENT_TITLE): EventForUserResponse {
     maxGuestsWithoutModeratorApproval: 0,
   } };
 }
+function membersResult(name: string): GetSectionMembersMergedResponse {
+  return { members: [{
+    id: GROUP_ID, firstName: name, lastName: "Member", email: null, mobileNumber: null,
+    membershipStatus: MembershipStatus.REGULAR, rank: null, sharesContactInfo: false,
+  }] };
+}
+function eventsResult(title: string): SectionEventsForUserResponse {
+  return { events: [{ ...eventResult().event!, title }] };
+}
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
   const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
   return { promise, resolve, reject };
 }
-function mount() {
+function mount(selectedEventId: string | null = EVENT_ID) {
   let sectionId = SECTION_ID;
   const component = () => <MemoryRouter>
-    <SectionDetail sectionId={sectionId} eventId={EVENT_ID} onBack={() => {}} />
+    <SectionDetail sectionId={sectionId} eventId={selectedEventId ?? undefined} onBack={() => {}} />
   </MemoryRouter>;
   const result = render(component());
   return {
@@ -221,6 +250,35 @@ describe("SectionDetail mounted access refresh", () => {
     expectNoIrrelevantReads();
   });
 
+  it.each([SectionType.MEMBERS, SectionType.EVENTS] as const)("retires mounted %s content and rejects its late read after a same-route denial", async type => {
+    const olderMembers = deferred<ReturnType<typeof sdk<GetSectionMembersMergedResponse>>>();
+    const olderEvents = deferred<ReturnType<typeof sdk<SectionEventsForUserResponse>>>();
+    transport.getSectionForUser.mockResolvedValueOnce(sdk(metadata(false, type))).mockResolvedValueOnce(sdk(denied()));
+    transport.getSectionMembersMerged.mockReturnValueOnce(olderMembers.promise);
+    transport.getSectionEventsForUser.mockReturnValueOnce(olderEvents.promise);
+    const view = mount(null);
+    const contentRead = type === SectionType.MEMBERS ? transport.getSectionMembersMerged : transport.getSectionEventsForUser;
+    await waitFor(() => expect(contentRead).toHaveBeenCalledOnce());
+    expect(screen.getByText(type === SectionType.MEMBERS ? "Directory loading" : "Events loading")).toBeInTheDocument();
+
+    view.refreshAccess(accessSnapshot(false));
+    await screen.findByRole("heading", { name: "Section unavailable" });
+    await act(async () => {
+      if (type === SectionType.MEMBERS) olderMembers.resolve(sdk(membersResult(STALE_TITLE)));
+      else olderEvents.resolve(sdk(eventsResult(STALE_TITLE)));
+    });
+
+    expect(screen.getByRole("heading", { name: "Section unavailable" })).toBeInTheDocument();
+    expect(screen.queryByText(STALE_TITLE, { exact: false })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: type === SectionType.MEMBERS ? "Member directory" : "Events list" })).not.toBeInTheDocument();
+    expect(contentRenders.members.mock.calls.some(([props]) => props.names.includes(STALE_TITLE))).toBe(false);
+    expect(contentRenders.events.mock.calls.some(([props]) => props.titles.includes(STALE_TITLE))).toBe(false);
+    expect(transport.getSectionForUser).toHaveBeenCalledTimes(2);
+    expect(contentRead).toHaveBeenCalledOnce();
+    expect(type === SectionType.MEMBERS ? transport.getSectionEventsForUser : transport.getSectionMembersMerged).not.toHaveBeenCalled();
+    expect(transport.getEventForUser).not.toHaveBeenCalled();
+  });
+
   it("keeps a pending original event usable when the server still grants administrator access", async () => {
     const originalEvent = deferred<ReturnType<typeof sdk<EventForUserResponse>>>();
     const recheck = deferred<ReturnType<typeof sdk<SectionForUserResponse>>>();
@@ -240,6 +298,69 @@ describe("SectionDetail mounted access refresh", () => {
     await screen.findByRole("heading", { name: "Administrator-authorized event" });
     expect(isSessionCurrent(session)).toBe(true);
     expect(transport.getSectionForUser).toHaveBeenCalledTimes(2);
+    expect(transport.getEventForUser).toHaveBeenCalledOnce();
+    expectNoIrrelevantReads();
+  });
+
+  it("shows an original event that resolves during a held administrator recheck after metadata allows it", async () => {
+    const originalEvent = deferred<ReturnType<typeof sdk<EventForUserResponse>>>();
+    const recheck = deferred<ReturnType<typeof sdk<SectionForUserResponse>>>();
+    transport.getEventForUser.mockReturnValueOnce(originalEvent.promise);
+    transport.getSectionForUser.mockResolvedValueOnce(sdk(metadata())).mockReturnValueOnce(recheck.promise);
+    const view = mount();
+    await waitFor(() => expect(transport.getEventForUser).toHaveBeenCalledOnce());
+
+    view.refreshAccess(accessSnapshot(false));
+    await waitFor(() => expect(transport.getSectionForUser).toHaveBeenCalledTimes(2));
+    await act(async () => originalEvent.resolve(sdk(eventResult("Event resolved during recheck"))));
+    expect(screen.getByRole("progressbar", { name: "Loading section details" })).toBeInTheDocument();
+    expect(screen.queryByText("Event resolved during recheck")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Event detail" })).not.toBeInTheDocument();
+
+    await act(async () => recheck.resolve(sdk(metadata(true))));
+
+    await screen.findByRole("heading", { name: "Event resolved during recheck" });
+    expect(screen.getByRole("region", { name: "Event detail" })).toHaveTextContent("Event resolved during recheck");
+    expect(screen.queryByText("Event detail loading")).not.toBeInTheDocument();
+    expect(screen.queryByText("Event read failed")).not.toBeInTheDocument();
+    expect(transport.getSectionForUser).toHaveBeenCalledTimes(2);
+    expect(transport.getEventForUser).toHaveBeenCalledOnce();
+    expectNoIrrelevantReads();
+  });
+
+  it("hides already-loaded content while a metadata recheck is pending", async () => {
+    const recheck = deferred<ReturnType<typeof sdk<SectionForUserResponse>>>();
+    transport.getSectionForUser.mockResolvedValueOnce(sdk(metadata())).mockReturnValueOnce(recheck.promise);
+    const view = mount();
+    await screen.findByRole("heading", { name: EVENT_TITLE });
+    expect(screen.getByRole("region", { name: "Event detail" })).toHaveTextContent(EVENT_TITLE);
+
+    view.refreshAccess(accessSnapshot(false));
+    await waitFor(() => expect(transport.getSectionForUser).toHaveBeenCalledTimes(2));
+
+    expect(screen.getByRole("progressbar", { name: "Loading section details" })).toBeInTheDocument();
+    expect(screen.queryByText(EVENT_TITLE)).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Event detail" })).not.toBeInTheDocument();
+    await act(async () => recheck.resolve(sdk(metadata(true))));
+
+    await screen.findByRole("heading", { name: EVENT_TITLE });
+    expect(screen.getByRole("region", { name: "Event detail" })).toHaveTextContent(EVENT_TITLE);
+    expect(transport.getSectionForUser).toHaveBeenCalledTimes(2);
+    expect(transport.getEventForUser).toHaveBeenCalledOnce();
+    expectNoIrrelevantReads();
+  });
+
+  it("does not recheck metadata or content when navigation access changes from absent to granted", async () => {
+    navigation.data = accessSnapshot(false);
+    transport.getSectionForUser.mockResolvedValue(sdk(metadata(true)));
+    const view = mount();
+    await screen.findByRole("heading", { name: EVENT_TITLE });
+
+    view.refreshAccess(accessSnapshot(true));
+    await settle();
+
+    expect(screen.getByRole("heading", { name: EVENT_TITLE })).toBeInTheDocument();
+    expect(transport.getSectionForUser).toHaveBeenCalledOnce();
     expect(transport.getEventForUser).toHaveBeenCalledOnce();
     expectNoIrrelevantReads();
   });

@@ -51,6 +51,8 @@ import {
 } from "./SectionDetailViews";
 import { invalidateUserSectionAccess } from "../../../shared/query/invalidation";
 import { useLatestRequestGuard } from "../../../shared/hooks/useLatestRequestGuard";
+import { captureSession, isSessionCurrent, isPrivateSessionSuspended } from "../../../shared/appShell/sessionLifecycle";
+import { authorizationReadEpoch, privateReadsBlocked } from "../../../shared/auth/authorizationUpdate";
 import { loadSectionEventSummaries } from "../../../shared/query/sectionEventSummaries";
 import {
   captureSectionEventSummaryRead, getFreshSectionEventSummaries, hasPendingSectionEventSummaries,
@@ -64,6 +66,15 @@ interface SectionDetailProps {
 }
 
 type SectionContentScope = Pick<NonNullable<SectionForUserResponse["section"]>, "id" | "type">;
+interface SectionMetadataRead {
+  sectionId: string;
+  eventId: string | null;
+  session: ReturnType<typeof captureSession>;
+  epoch: number;
+  result: Promise<SectionForUserResponse["section"]>;
+  superseded: Promise<void>;
+  supersede: () => void;
+}
 
 export default function SectionDetail({ sectionId, eventId, onBack }: SectionDetailProps) {
   const queryClient = useQueryClient();
@@ -128,7 +139,8 @@ export default function SectionDetail({ sectionId, eventId, onBack }: SectionDet
   // state with a stale response. Only the most recently started call may still be pending when
   // its own result arrives.
   const sectionRequestGuard = useLatestRequestGuard();
-  const refetchSection = useCallback(async () => {
+  const latestSectionRead = useRef<SectionMetadataRead | null>(null);
+  const readSectionMetadata = useCallback(async () => {
     if (!sectionId) return null;
     const requestToken = sectionRequestGuard.start();
     setLoadingSection(true);
@@ -176,9 +188,29 @@ export default function SectionDetail({ sectionId, eventId, onBack }: SectionDet
     }
   }, [sectionId, sectionRequestGuard, queryClient]);
 
+  const refetchSection = useCallback(() => {
+    const previous = latestSectionRead.current;
+    const session = captureSession();
+    const epoch = authorizationReadEpoch();
+    const eventId = currentRoute.current.selectedEventId;
+    let supersede!: () => void;
+    const superseded = new Promise<void>(resolve => { supersede = resolve; });
+    const result = readSectionMetadata();
+    latestSectionRead.current = { sectionId, eventId, session, epoch, result, superseded, supersede };
+    // Wake a subscription waiter immediately; an obsolete transport need not
+    // finish before it can follow the newer same-owner metadata request.
+    previous?.supersede();
+    return result;
+  }, [sectionId, readSectionMetadata]);
+
   useEffect(() => {
     void refetchSection();
-    return () => sectionRequestGuard.invalidate();
+    return () => {
+      sectionRequestGuard.invalidate();
+      const previous = latestSectionRead.current;
+      latestSectionRead.current = null;
+      previous?.supersede();
+    };
   }, [refetchSection, sectionRequestGuard]);
 
   const membersRequestGuard = useLatestRequestGuard();
@@ -474,7 +506,15 @@ export default function SectionDetail({ sectionId, eventId, onBack }: SectionDet
   const paginatedMembers = filteredMembers.slice(startIndex, startIndex + ITEMS_PER_PAGE);
 
   const refreshSubscriptionViews = async (successMessage: string, requestToken = subscriptionRequestGuard.start()) => {
-    if (!subscriptionRequestGuard.isCurrent(requestToken)) return;
+    const session = captureSession();
+    const epoch = authorizationReadEpoch();
+    const eventId = currentRoute.current.selectedEventId;
+    const ownsRefreshView = () => subscriptionRequestGuard.isCurrent(requestToken) &&
+      idsEqual(currentRoute.current.sectionId, sectionId) && currentRoute.current.selectedEventId === eventId;
+    const ownsRefresh = () => ownsRefreshView() &&
+      isSessionCurrent(session) && !isPrivateSessionSuspended(session) &&
+      authorizationReadEpoch() === epoch && !privateReadsBlocked(session);
+    if (!ownsRefresh()) return;
     setRefreshingSubscription(true);
     // A pre-write directory request cannot satisfy this refresh. The automatic
     // load and explicit wait below share only a read started after this fence.
@@ -482,24 +522,43 @@ export default function SectionDetail({ sectionId, eventId, onBack }: SectionDet
     membersRead.current = null;
     if (verifiedContentScope.current?.type === "MEMBERS") setLoadingMembers(true);
     try {
-      const [, sectionLoaded] = await Promise.all([
-        invalidateUserSectionAccess(queryClient), refetchSection(),
-      ]);
-      if (!subscriptionRequestGuard.isCurrent(requestToken)) return;
-      if (!sectionLoaded) throw new Error("Subscription view refresh incomplete");
-      if (sectionLoaded.type === "MEMBERS" && !currentRoute.current.selectedEventId) {
-        const membersLoaded = await fetchMembers();
-        if (!subscriptionRequestGuard.isCurrent(requestToken)) return;
-        if (!membersLoaded) throw new Error("Subscription view refresh incomplete");
+      const accessRefresh = invalidateUserSectionAccess(queryClient);
+      void refetchSection();
+      await accessRefresh;
+      while (ownsRefresh()) {
+        const read = latestSectionRead.current;
+        if (!read || !idsEqual(read.sectionId, sectionId) || read.eventId !== eventId ||
+          read.session.lifecycle !== session.lifecycle || read.session.uid !== session.uid ||
+          read.session.generation !== session.generation || read.epoch !== epoch) return;
+        const outcome = await Promise.race([
+          read.result.then(section => ({ kind: "result" as const, section })),
+          read.superseded.then(() => ({ kind: "superseded" as const })),
+        ]);
+        if (!ownsRefresh()) return;
+        if (outcome.kind === "superseded" || latestSectionRead.current !== read) continue;
+        if (!outcome.section) throw new Error("Subscription view refresh incomplete");
+        if (outcome.section.type === "MEMBERS" && !eventId) {
+          const membersOutcome = await Promise.race([
+            fetchMembers().then(loaded => ({ kind: "members" as const, loaded })),
+            read.superseded.then(() => ({ kind: "superseded" as const })),
+          ]);
+          if (!ownsRefresh()) return;
+          if (membersOutcome.kind === "superseded" || latestSectionRead.current !== read) continue;
+          if (!membersOutcome.loaded) throw new Error("Subscription view refresh incomplete");
+        }
+        setSubscriptionRefreshFailure(null);
+        setSnackbar({ open: true, message: successMessage, severity: "success" });
+        return;
       }
-      setSubscriptionRefreshFailure(null);
-      setSnackbar({ open: true, message: successMessage, severity: "success" });
     } catch (caught) {
-      if (!subscriptionRequestGuard.isCurrent(requestToken)) return;
+      if (!ownsRefresh()) return;
       reportError("sections.subscription-refresh", caught);
       setSubscriptionRefreshFailure(successMessage);
     } finally {
-      if (subscriptionRequestGuard.isCurrent(requestToken)) setRefreshingSubscription(false);
+      // Busy state belongs to this view operation, while data/success also
+      // require the original authority. An interrupted read must leave Retry
+      // usable after the gate lifts without adopting a replacement's payload.
+      if (ownsRefreshView()) setRefreshingSubscription(false);
     }
   };
   const subscriptionRefreshNotice = subscriptionRefreshFailure && (

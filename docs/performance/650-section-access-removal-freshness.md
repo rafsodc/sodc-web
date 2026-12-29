@@ -30,6 +30,33 @@ Retry/revisit, without adding a subscription or push system.
 No callable implementation, permission rule, mutation payload, shared cache
 policy, session/draft code, dependency or deployment tool changes.
 
+## Subscription refresh coordination
+
+The first candidate, `14048cff`, fixed the departed access-removal case but
+introduced an overlap with the page's own unsubscribe refresh. Navigation and
+section metadata refresh concurrently after that write. If navigation lost
+ACCESS first, the watcher superseded the explicit section request; the original
+waiter interpreted its superseded `null` result as failure and could leave a
+false saved-change warning and a loading directory. This was reproduced offline
+for a server-authorized administrator, not in Production.
+
+The watcher remains active during subscription recovery. Each metadata request
+retains its result, section/event scope, session generation and authority epoch,
+plus a supersession notification. Recovery follows the latest compatible request
+after navigation refresh. It races both metadata and directory waits against
+supersession, so an obsolete transport need not settle before a newer denial or
+result is handled. Existing request guards still decide which response may
+publish view state.
+
+A settled latest denial or failure remains failure; recovery starts no fallback
+request to turn it into success. The existing read-only Retry action can load
+again without repeating unsubscribe. Route/session/authority changes cannot
+adopt another owner's metadata or publish old roster data or success. Busy-state
+cleanup uses the current view-operation guard separately, so an authority change
+does not leave Retry permanently disabled after the gate lifts. Component/section
+cleanup clears and wakes the metadata descriptor. Navigation refresh itself is
+still a prerequisite; its failure/timeout behavior is unchanged.
+
 ## Fixture and boundary
 
 `ManageSections.departedAccessRemoval.test.tsx` mounts the actual section
@@ -124,31 +151,78 @@ Its failure is not rewritten or relabelled as a pass.
 callable wrappers, request/session guards and authority epochs. It uses stable
 synthetic navigation-hook data and presentation/transport/configuration mocks;
 the separate journey above supplies real hooks, SDK, Home/navigation and booking
-presentation. Its eleven cases cover older allowed metadata/bundles after denial,
+presentation. Its sixteen cases cover older allowed metadata/bundles after denial,
 late event success/failure, a pending event after a retained administrator grant,
 unchanged-access navigation, initially/temporarily absent navigation, section
 changes (including departure while navigation is unresolved), and session or
 same-UID authority replacement during the recheck. This is not live
 role/authorization acceptance.
 
+The review follow-up adds mounted EVENTS-list and MEMBERS-directory denial,
+loaded content hidden during a held recheck, a pending event finishing during
+the held administrator recheck, and no recheck on access gain.
+
+`SectionDetail.subscriptionOverlap.test.tsx` keeps the installed SDK, generated
+unsubscribe mutation, authoritative hooks and actual subscription/directory UI.
+Synthetic identity/configuration and final transports model one subscribable
+MEMBER+ACCESS group. Deferred gates cover navigation-first and metadata-first
+completion, newest metadata progress while the old transport is still held,
+latest failure/denial with read-only Retry, a newer denial overtaking a held
+roster, authority-interrupted Retry, and section/session/authority retirement.
+No timing sleep or duplicate application mutation is required to establish the
+overlap.
+Expected synthetic error logging is muted in the focused fixtures, so these are
+not logging-privacy tests. Unexpected network/transport operations remain
+separately recorded and asserted absent, and MUI Tooltip diagnostics stay raw.
+
 ## Validation and limits
 
-Node 24.22.0, macOS network denial and the warning-failing wrapper:
+Node 24.22.0, macOS network denial and the warning-output wrapper. Raw DOM logs
+retain the existing MUI disabled-button Tooltip diagnostic; it is not suppressed
+or described as a zero-warning run. The existing Firebase mixed-import build
+notice also remains. Current follow-up results are recorded in the PR and its
+separate sealed evidence archive.
 
-- Current focused suites: **18/18 pass** (seven real-SDK journey cases and eleven
+Review follow-up validation:
+
+- **33/33 focused cases pass**: seven real-SDK departed-removal journeys, sixteen
+  targeted access/read cases, and ten installed-SDK subscription-overlap cases.
+  The 75 related existing component/read cases also pass.
+- Full frontend coverage: **173 files / 2,003 tests pass**, **88.74% lines**,
+  with all configured thresholds met.
+- Root lint and TypeScript/Vite build pass. Full coverage and current-head CI
+  results are recorded in the PR and follow-up archive.
+- Pinned pre-PR runtime `26b4e25a` passes both subscription completion orders;
+  reviewed runtime `14048cff` fails the navigation-first overlap assertion.
+- Eight planted faults are caught by assertions, without overall test timeouts
+  or load errors: skipping the watcher during subscription recovery, checking
+  only selected events, clearing content ownership prematurely, showing old
+  content during a recheck, rechecking on access gain, removing supersession
+  wakeups, keeping Retry busy after an authority change, and dropping the
+  refresh's authority-owner fence. Exact candidate bytes are restored after
+  every control.
+- A control-classification check initially rejected a genuine jest-dom
+  `Error: expect(element).toBeEnabled()` assertion because it expected an
+  `AssertionError` prefix. The raw failure and corrected classification/rerun
+  remain separate records. No source defect or successful test was relabelled.
+
+The first candidate `14048cff`, before the unsubscribe overlap was covered:
+
+- Focused suites: **18/18 pass** (seven real-SDK journey cases and eleven
   targeted ownership/read cases).
 - Root lint and production TypeScript/Vite build pass. The existing Firebase
   mixed-import build notice remains. Full coverage/CI results are recorded in
   the PR and the retained review archive.
-- Eight current serial fault controls fail by assertions, with zero overall test
+- Eight serial fault controls fail by assertions, with zero overall test
   timeouts or load errors: original runtime, client-side denial in place of a
   server recheck, every-snapshot refetch, missing section-identity guard, stale
   metadata publication, premature cancellation of an authorized event, treating
   absent navigation as revocation, and retaining a different-route observation.
   The candidate runtime is restored byte-exact after every control.
-- Independent read-only review found no remaining runtime or scope defect after
-  the missing-navigation route observation was reset. It did not repeat live
-  services or act as an independent full test run.
+- Initial read-only review found no remaining defect after the missing-navigation
+  route observation was reset. Claude's later independent review identified the
+  subscription overlap above; the initial review is a historical record, not the
+  final correctness verdict. Neither review performed live-service acceptance.
 
 The following records precede the runtime fix:
 
@@ -156,8 +230,10 @@ The following records precede the runtime fix:
   failure at the event-content assertion after a bounded wait.
 - Historical six related existing suites: **70/70 pass**.
 - The baseline's focused ESLint and production-project TypeScript (`tsc -b`)
-  pass; the latter includes tests. Current-fix validation is recorded below.
-- The baseline's four serial fault controls are caught by assertions: skip shared invalidation,
+  pass; the latter includes tests. Current validation is recorded above and in
+  the PR.
+- The baseline's four serial fault controls are caught by assertions: skip shared
+  invalidation,
   retain obsolete summaries, close the replacement editor, and remove the
   mutation's session fence. Runtime bytes are restored and hash-checked after
   each control; no permanent runtime change is included.
