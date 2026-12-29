@@ -407,6 +407,25 @@ export default function SectionDetail({ sectionId, eventId, onBack }: SectionDet
     return false;
   }, [userSectionsData, sectionId]);
 
+  const navigationAccessResolved = userSectionsData !== undefined;
+  const previousNavigationAccess = useRef<{ sectionId: string; allowed: boolean } | null>(null);
+  useEffect(() => {
+    const previous = previousNavigationAccess.current;
+    if (!navigationAccessResolved) {
+      if (previous && !idsEqual(previous.sectionId, sectionId)) previousNavigationAccess.current = null;
+      return;
+    }
+    previousNavigationAccess.current = { sectionId, allowed: userHasSectionAccess };
+    if (!previous || !idsEqual(previous.sectionId, sectionId) ||
+      !previous.allowed || userHasSectionAccess) return;
+    // A committed access refresh must also retire an already-mounted view.
+    // Navigation is only a recheck signal: the callable remains authoritative
+    // for administrator/moderator access absent from the navigation projection.
+    // Keep content ownership intact while it runs; loading hides the view, and
+    // a denied metadata result fences late content through verifiedContentScope.
+    void refetchSection();
+  }, [navigationAccessResolved, userHasSectionAccess, sectionId, refetchSection]);
+
   // Check if user can subscribe
   const canSubscribe = useMemo(() => {
     if (!sectionData?.section || !currentUser) {

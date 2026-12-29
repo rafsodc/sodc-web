@@ -1,0 +1,180 @@
+# Departed section ACCESS-purpose removal (#650)
+
+The regression was recorded at `26b4e25a801c985d8b2d910716a6126e86d446d1`.
+This fix makes an already-mounted section/event recheck its authoritative
+metadata when refreshed navigation changes from granting current-section access
+to no longer granting it. No deployment or live application call is included.
+
+## Runtime change
+
+`SectionDetail` remembers the last resolved navigation-access observation for
+the current section. A same-section `true` to `false` transition calls the
+existing `refetchSection`. Initial missing navigation, a different section and
+unchanged-access refreshes do not trigger extra metadata/content reads.
+
+The navigation projection is a recheck signal, never an authorization verdict.
+The callable remains authoritative for administrator/moderator overrides. Its
+existing loading state hides the old view while checking; a denied or failed
+metadata result exposes the existing unavailable/retry boundary. Existing
+metadata request, session and authority-epoch guards reject obsolete replies.
+Denial clears verified content ownership so late event/member/list work cannot
+restore the old view.
+
+The change does not prematurely cancel a still-pending event read: if the server
+retains access, it can complete normally. Unrelated navigation changes leave the
+booking input mounted. A recheck that removes ordinary booking eligibility keeps
+the existing booking gate and session-local draft; it does not grant permission
+to submit. False-to-true access recovery remains available through existing
+Retry/revisit, without adding a subscription or push system.
+
+No callable implementation, permission rule, mutation payload, shared cache
+policy, session/draft code, dependency or deployment tool changes.
+
+## Fixture and boundary
+
+`ManageSections.departedAccessRemoval.test.tsx` mounts the actual section
+manager, Home, navigation, section list and event detail views. It retains the
+installed Data Connect SDK/cache, generated refs, callable session wrappers,
+authoritative hooks, shared invalidation and session/draft ownership code.
+
+Firebase configuration, identity, the administrator-claim hook and transport
+responses are synthetic. The administrator claim admits the editor; the
+synthetic member-facing transport normally grants no moderation or administrator
+bypass; one explicit positive case retains server-granted administrator viewing.
+This exercises client freshness, not server-side
+authorization. No JWT, App Check, real role or Google service is exercised.
+
+One explicit group starts with `[ACCESS, BOOKER]`. There is no alternate ACCESS,
+MODERATOR or membership-status grant. All relevant synthetic reads derive their
+purpose links from the same mutable server state. Removing ACCESS through the
+actual editor must issue exactly one `GrantUserGroupToSectionForPurpose` with
+`[BOOKER]`, rather than deleting the association or losing BOOKER. The state
+changes only when the held installed-SDK mutation transport is released.
+
+Actual unexpected Fetch/XHR calls and unmodelled SDK/callable operations are
+recorded and asserted absent, even if application error handling catches their
+exceptions. Executed suites also run under macOS network denial. The fixture
+does not submit a section save, booking, payment or notification.
+
+## Real SDK journey cases
+
+1. Prime real Home section/upcoming-event cards, persistent navigation, section
+   events and event About. Start ACCESS removal, return to Home before its
+   response, and prove warm reads are reused. After completion, section/card
+   visibility disappears and the summary is retired. An older summary seed
+   cannot restore it. Cache-preferring installed-SDK section/navigation reads
+   expose BOOKER-only state without another transport read. A direct event
+   revisit reaches the existing unavailable boundary without another event
+   payload read or mutation.
+2. Reopen the actual event route **while removal is held**, then release it
+   without navigating/remounting afterward. Require the already-mounted event
+   to retire into the unavailable boundary. This distinguishes mounted content
+   from a fresh revisit that correctly rechecks metadata.
+3. Replace the originating editor with Create Section while removal is held.
+   Its unrelated name/description, route, open dialog and enabled Create action
+   survive completion, and the unsaved draft survives SPA departure/return.
+   Observe another 600 real timer milliseconds before leaving that replacement
+   route, so a mistakenly closed MUI dialog cannot pass while its exit is pending.
+   This is a bounded observation of exit work, not arbitrary future callbacks.
+4. Retire the session to signed-out while the mutation is held.
+5. Retire it to another UID instead. Both retirement cases install a replacement
+   lifecycle/query client and draft. The original session-wrapped mutation must
+   reject with `SessionChangedError`; it may not start follow-up reads/callables,
+   cancel/invalidate/remove old or replacement queries, or change replacement
+   caches/draft. The synthetic server still commits the original single write.
+6. Retain administrator viewing at the server while the navigation loses ACCESS.
+   The metadata recheck must honor that result. The separate real booking gate
+   still blocks booking without ACCESS, while the unsaved dietary draft survives
+   for a later eligible revisit. Only the held synthetic purpose mutation is
+   dispatched; the access restoration is a fixture-state change plus read-only
+   refresh, not a second application write.
+7. Change an unrelated section in the navigation response while the current
+   section remains accessible. The real dietary input stays mounted, with its
+   draft intact and no extra section/event callable.
+
+Completion observes the real shared invalidation promise, not merely transport
+settlement or the unrelated section-configuration save journal. The mounted
+event assertion additionally allows a bounded two-second consumer/render wait.
+This is a DOM freshness assertion, not paint timing or a latency SLA.
+
+## Historical baseline: one reproduced freshness defect
+
+On the unchanged baseline, **four cases pass and the already-mounted event case
+fails its content assertion**. Home, navigation, a fresh event revisit,
+replacement drafts and both retirement cases meet their assertions. When the
+event is reopened before commit, its previously rendered title/content remains
+after navigation has already lost the section and shared invalidation has
+settled. The bounded wait still fails; there is no overall test timeout.
+
+The synthetic server already denies a new section/event read after removal.
+The fresh-revisit case demonstrates that denial can render through the actual
+view. The failure concerns obsolete mounted content; it does not demonstrate
+that a new server-authorized request would disclose data. This is not a
+reproduced Production incident.
+
+The original failing case remains active without `skip`, `todo` or expected-fail
+annotations; it passes with this fix. The original five-case baseline remains
+sealed separately as `650-section-access-removal-regression-20261229-26b4e25a`
+(29 payloads, manifest `c25e04aae6a3d22a222e0edc871645333768a7b3657721516878f6a202a3bc02`).
+Its failure is not rewritten or relabelled as a pass.
+
+## Targeted request/ownership cases
+
+`SectionDetail.accessRefresh.test.tsx` additionally keeps the real component,
+callable wrappers, request/session guards and authority epochs. It uses stable
+synthetic navigation-hook data and presentation/transport/configuration mocks;
+the separate journey above supplies real hooks, SDK, Home/navigation and booking
+presentation. Its eleven cases cover older allowed metadata/bundles after denial,
+late event success/failure, a pending event after a retained administrator grant,
+unchanged-access navigation, initially/temporarily absent navigation, section
+changes (including departure while navigation is unresolved), and session or
+same-UID authority replacement during the recheck. This is not live
+role/authorization acceptance.
+
+## Validation and limits
+
+Node 24.22.0, macOS network denial and the warning-failing wrapper:
+
+- Current focused suites: **18/18 pass** (seven real-SDK journey cases and eleven
+  targeted ownership/read cases).
+- Root lint and production TypeScript/Vite build pass. The existing Firebase
+  mixed-import build notice remains. Full coverage/CI results are recorded in
+  the PR and the retained review archive.
+- Eight current serial fault controls fail by assertions, with zero overall test
+  timeouts or load errors: original runtime, client-side denial in place of a
+  server recheck, every-snapshot refetch, missing section-identity guard, stale
+  metadata publication, premature cancellation of an authorized event, treating
+  absent navigation as revocation, and retaining a different-route observation.
+  The candidate runtime is restored byte-exact after every control.
+- Independent read-only review found no remaining runtime or scope defect after
+  the missing-navigation route observation was reset. It did not repeat live
+  services or act as an independent full test run.
+
+The following records precede the runtime fix:
+
+- Historical test-only baseline: **4 pass / 1 regression failure**, with the
+  failure at the event-content assertion after a bounded wait.
+- Historical six related existing suites: **70/70 pass**.
+- The baseline's focused ESLint and production-project TypeScript (`tsc -b`)
+  pass; the latter includes tests. Current-fix validation is recorded below.
+- The baseline's four serial fault controls are caught by assertions: skip shared invalidation,
+  retain obsolete summaries, close the replacement editor, and remove the
+  mutation's session fence. Runtime bytes are restored and hash-checked after
+  each control; no permanent runtime change is included.
+
+The first development run used an ambiguous event-heading locator (both page
+header and content have the same name); this setup failure was corrected to the
+actual level-two content heading. An initial nested `sandbox-exec` invocation
+was rejected before test execution; subsequent test commands applied OS network
+denial successfully. Those are setup records, not passing regression runs.
+An initial replacement-editor control survived because the old assertion could
+observe a dialog during its exit; the bounded transition observation above was
+added and catches it. The original control result is retained separately.
+
+No physical device, live browser, other browser engine, cross-client push,
+failed group refresh, aggregate preferences UI,
+or all-purpose/all-consumer census is established here. BOOKER retention tests
+the partial-purpose upsert branch, not whole-link revocation. The existing
+section-save and deletion fixes and their qualified release records are
+unchanged. Wider section-purpose/group and managed-ticket assertions remain
+separate work, and #650's global mutation-freshness criterion stays open.
