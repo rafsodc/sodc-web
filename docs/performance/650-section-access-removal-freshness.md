@@ -57,6 +57,35 @@ does not leave Retry permanently disabled after the gate lifts. Component/sectio
 cleanup clears and wakes the metadata descriptor. Navigation refresh itself is
 still a prerequisite; its failure/timeout behavior is unchanged.
 
+The next reviewed candidate, `348b0b90`, fenced obsolete data correctly but could
+silently abandon recovery when the same user's account authority changed. This
+included an update already pending when unsubscribe returned, and an update
+after metadata completed while navigation was held. Neither case repeated the
+write, but the page could retain an old directory or its loading state without
+the saved-change warning and Retry action.
+
+An incomplete recovery now retains that warning for the same active,
+non-suspended session, page and subscription operation even when its original
+authority epoch is no longer valid. The stricter authority/private-read checks
+still govern reads, roster adoption and success. A fresh Retry captures current
+authority and performs reads only; it never repeats the subscription mutation.
+Leaving the page, retiring/suspending the session, or starting a newer operation
+prevents an obsolete recovery from publishing its warning or clearing the newer
+operation's busy state. The existing loading boundary may remain while recovery
+is interrupted; the warning supplies the explicit Retry needed to load current
+data instead of exposing the old roster as refreshed.
+
+Subscription state and its operation token also retire when the selected-event
+route changes within a section, rather than only when the section changes. This
+prevents a held Retry from carrying its old warning and disabled action across
+an event-route visit and back; booking and editor draft state are unchanged.
+
+A newer allowed metadata result can still share a post-write roster request
+already in progress. Recovery waits for that roster; it does not promise that
+every allowed metadata supersession cancels or replaces it. A newer denial can
+overtake the wait. There is no new timeout, background retry or request-count
+improvement claim.
+
 ## Fixture and boundary
 
 `ManageSections.departedAccessRemoval.test.tsx` mounts the actual section
@@ -171,6 +200,14 @@ latest failure/denial with read-only Retry, a newer denial overtaking a held
 roster, authority-interrupted Retry, and section/session/authority retirement.
 No timing sleep or duplicate application mutation is required to establish the
 overlap.
+The authority follow-up adds an update already pending at write acknowledgement,
+an update while navigation is held after metadata settles, and late metadata
+under retired authority. Each offers read-only Retry without adopting the old
+roster or repeating unsubscribe. Separate retired/suspended-session cases keep
+notices suppressed. A prop-driven MEMBERS-route case switches selected-event
+scope during a held Retry and returns; it tests route ownership, not subscribing
+through an events UI. A dedicated old-finalizer/new-operation busy-state fault
+is not claimed; that operation-token guard remains covered by code review.
 Expected synthetic error logging is muted in the focused fixtures, so these are
 not logging-privacy tests. Unexpected network/transport operations remain
 separately recorded and asserted absent, and MUI Tooltip diagnostics stay raw.
@@ -183,15 +220,44 @@ or described as a zero-warning run. The existing Firebase mixed-import build
 notice also remains. Current follow-up results are recorded in the PR and its
 separate sealed evidence archive.
 
-Review follow-up validation:
+Authority-interruption follow-up validation:
+
+- **37/37 focused cases pass**: seven real-SDK departed-removal journeys,
+  sixteen targeted access/read cases, and fourteen installed-SDK subscription
+  overlap/authority/route cases.
+- Full frontend coverage: **173 files / 2,007 tests pass**, **88.71% lines**,
+  with all configured thresholds met. No test timeout budget was changed.
+- The prior runtime `348b0b90` reproduces both newly reported authority-warning
+  failures. Fresh coverage, lint, build, fault-control and CI results are recorded
+  separately from that head's retained failure.
+- Root lint and TypeScript/Vite build pass. Eight serial planted faults fail
+  their intended assertions: missing interruption notices, notices requiring
+  obsolete authority, a pending-entry return outside the finalizer, notices
+  admitted after session retirement or suspension, notices after success,
+  missing event-route retirement, and Retry cleanup requiring obsolete
+  authority. Together with the pinned previous-head control, all nine controls
+  are assertion catches, with no test timeouts or load failures. Candidate bytes
+  are restored and hash-checked after each.
+- The first focused wrapper invocation reported all 37 tests passing, then
+  rejected the literal word "warn" in a test title as warning output. The title
+  was changed without changing its assertions; the final wrapped run passes.
+  The initial result remains an unsuccessful wrapper invocation, not a failed
+  regression assertion or a suppressed application diagnostic.
+
+Historical subscription-overlap follow-up validation at `348b0b90`:
 
 - **33/33 focused cases pass**: seven real-SDK departed-removal journeys, sixteen
   targeted access/read cases, and ten installed-SDK subscription-overlap cases.
   The 75 related existing component/read cases also pass.
 - Full frontend coverage: **173 files / 2,003 tests pass**, **88.74% lines**,
   with all configured thresholds met.
-- Root lint and TypeScript/Vite build pass. Full coverage and current-head CI
-  results are recorded in the PR and follow-up archive.
+- Root lint and TypeScript/Vite build pass. The sealed archive records CI while
+  it was pending. Its later coverage job failed: the unchanged
+  `SectionEventsManager` case "persists cleared optional event content as null"
+  timed out at 10 seconds (2,002 pass, one fail); the standalone frontend suite
+  and the other twelve checks passed. Claude's independent re-review found
+  strong evidence of runner slowness, not proof of irrelevance. That failed run
+  remains failed; fresh-head CI is recorded separately.
 - Pinned pre-PR runtime `26b4e25a` passes both subscription completion orders;
   reviewed runtime `14048cff` fails the navigation-first overlap assertion.
 - Eight planted faults are caught by assertions, without overall test timeouts

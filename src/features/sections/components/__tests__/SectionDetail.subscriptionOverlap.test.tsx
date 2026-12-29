@@ -11,7 +11,7 @@ import { act, cleanup, render, screen, waitFor } from "../../../../test-utils";
 import SectionDetail from "../SectionDetail";
 import { useGetSectionsForUser } from "../../../../shared/query/authoritativeHooks";
 import {
-  captureSession, createSessionLifecycle, installSessionRuntime,
+  captureSession, createSessionLifecycle, installSessionRuntime, suspendPrivateSession,
 } from "../../../../shared/appShell/sessionLifecycle";
 import { beginAuthorizationUpdate } from "../../../../shared/auth/authorizationUpdate";
 import { refreshDataConnectQuery } from "../../../../shared/query/authoritativeDataConnect";
@@ -119,13 +119,15 @@ function NavigationBarrier() {
 }
 function mount() {
   let sectionId = SECTION_ID;
+  let eventId: string | undefined;
   const component = () => <QueryClientProvider client={queryClient}><MemoryRouter>
     <NavigationBarrier />
-    <SectionDetail sectionId={sectionId} onBack={() => {}} />
+    <SectionDetail sectionId={sectionId} eventId={eventId} onBack={() => {}} />
   </MemoryRouter></QueryClientProvider>;
   const view = render(component());
   return {
     changeSection(nextSectionId: string) { sectionId = nextSectionId; view.rerender(component()); },
+    changeEvent(nextEventId?: string) { eventId = nextEventId; view.rerender(component()); },
   };
 }
 const memberReads = () => callable.mock.calls.filter(([name]) => name === "getSectionMembersMerged");
@@ -240,6 +242,62 @@ describe("SectionDetail subscription/access recheck overlap with the installed S
     await expectRefreshed();
   });
 
+  it("offers a read-only Retry when an authority update is pending as the unsubscribe settles", async () => {
+    const mutation = hold(undefined);
+    const applyWrite = write.getMockImplementation()!;
+    write.mockImplementationOnce(async (name: string, variables: { userGroupId: string }) => {
+      await mutation.promise;
+      return applyWrite(name, variables);
+    });
+    mount();
+    await screen.findByRole("heading", { name: "Old Member" });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Unsubscribe" }));
+    await waitFor(() => expect(write).toHaveBeenCalledOnce());
+
+    let update!: ReturnType<typeof beginAuthorizationUpdate>;
+    act(() => { update = beginAuthorizationUpdate(captureSession()); });
+    try {
+    await act(async () => mutation.resolve(undefined));
+      // The acknowledged write reaches recovery while private reads are blocked.
+      expect(metadataRequests).toHaveLength(1);
+      expect(memberReads()).toHaveLength(1);
+    } finally {
+      act(() => update.finish(true));
+    }
+
+    await screen.findByText(WARNING);
+    expect(screen.getByRole("button", { name: "Retry refresh" })).toBeEnabled();
+    expect(screen.queryByText(SUCCESS)).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Newest Member" })).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry refresh" }));
+    await expectRefreshed();
+    expect(screen.getByLabelText("Navigation membership")).toHaveTextContent("removed");
+    expect(memberReads()).toHaveLength(2);
+  });
+
+  it("offers a read-only Retry when authority changes after metadata settles during held navigation", async () => {
+    navigationGate = hold(undefined);
+    await startUnsubscribe();
+    await screen.findByRole("heading", { name: "Subscription directory" });
+    expect(screen.getByLabelText("Navigation membership")).toHaveTextContent("present");
+    expect(screen.getByRole("progressbar", { name: "Loading members" })).toBeInTheDocument();
+    expect(screen.queryByText(SUCCESS)).not.toBeInTheDocument();
+
+    act(() => beginAuthorizationUpdate(captureSession()).finish(true));
+    await act(async () => navigationGate!.resolve());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await screen.findByText(WARNING);
+    expect(screen.getByRole("button", { name: "Retry refresh" })).toBeEnabled();
+    expect(screen.queryByText(SUCCESS)).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Newest Member" })).not.toBeInTheDocument();
+    expect(memberReads()).toHaveLength(1);
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry refresh" }));
+    await expectRefreshed();
+    expect(screen.getByLabelText("Navigation membership")).toHaveTextContent("removed");
+    expect(memberReads()).toHaveLength(2);
+  });
+
   it("follows the newest metadata without waiting for a superseded transport reply", async () => {
     const obsolete = hold(allowedMetadata());
     const newest = hold(allowedMetadata());
@@ -352,18 +410,19 @@ describe("SectionDetail subscription/access recheck overlap with the installed S
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.getByRole("heading", { name: "Other Member" })).toBeInTheDocument();
     expect(screen.queryByText(SUCCESS)).not.toBeInTheDocument();
+    expect(screen.queryByText(WARNING)).not.toBeInTheDocument();
     expect(memberReads().filter(([, args]) => args.sectionId === SECTION_ID)).toHaveLength(1);
     expect(write).toHaveBeenCalledOnce();
   });
 
-  it.each(["session", "authority"] as const)("cannot report success or refresh the roster after the %s owner changes", async replacement => {
+  it.each(["retired", "suspended"] as const)("cannot report success, show a saved-change notice or refresh the roster after the session is %s", async sessionState => {
     navigationGate = hold(undefined);
     const obsolete = hold(allowedMetadata());
     metadataReply = async request => request === 1 ? allowedMetadata() : obsolete.promise;
     await startUnsubscribe();
     act(() => {
-      if (replacement === "session") owner.retire();
-      else beginAuthorizationUpdate(captureSession()).finish(true);
+      if (sessionState === "retired") owner.retire();
+      else suspendPrivateSession(captureSession());
     });
     await act(async () => { obsolete.resolve(allowedMetadata()); navigationGate!.resolve(); });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
@@ -372,5 +431,55 @@ describe("SectionDetail subscription/access recheck overlap with the installed S
     expect(screen.queryByRole("heading", { name: "Newest Member" })).not.toBeInTheDocument();
     expect(memberReads()).toHaveLength(1);
     expect(write).toHaveBeenCalledOnce();
+  });
+
+  it("warns without adopting a retired authority owner's late metadata and recovers with reads only", async () => {
+    navigationGate = hold(undefined);
+    const obsolete = hold(allowedMetadata());
+    metadataReply = async request => request === 1 ? allowedMetadata() : obsolete.promise;
+    await startUnsubscribe();
+    act(() => beginAuthorizationUpdate(captureSession()).finish(true));
+    await act(async () => { obsolete.resolve(allowedMetadata()); navigationGate!.resolve(); });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await screen.findByText(WARNING);
+    expect(screen.getByRole("button", { name: "Retry refresh" })).toBeEnabled();
+    expect(screen.queryByText(SUCCESS)).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Newest Member" })).not.toBeInTheDocument();
+    expect(memberReads()).toHaveLength(1);
+
+    metadataReply = async (_request, sectionId) => allowedMetadata(sectionId);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry refresh" }));
+    await expectRefreshed();
+    expect(memberReads()).toHaveLength(2);
+  });
+
+  it("retires a held Retry when the same section's selected-event route changes and returns", async () => {
+    const obsolete = hold(allowedMetadata());
+    const failed = hold(allowedMetadata());
+    metadataReply = async request => request === 1 ? allowedMetadata() : request === 2 ? obsolete.promise : failed.promise;
+    const view = await startUnsubscribe();
+    await waitFor(() => expect(metadataRequests).toHaveLength(3));
+    await act(async () => failed.reject(new Error("Newest metadata unavailable")));
+    await screen.findByText(WARNING);
+    await act(async () => obsolete.resolve(allowedMetadata()));
+
+    const departedRetry = hold(allowedMetadata());
+    metadataReply = async () => departedRetry.promise;
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry refresh" }));
+    await waitFor(() => expect(metadataRequests).toHaveLength(4));
+    // This synthetic MEMBERS route exercises selected-event ownership; it does
+    // not model subscribing through the events UI.
+    view.changeEvent(OTHER_SECTION_ID);
+    await act(async () => departedRetry.resolve(allowedMetadata()));
+    await screen.findByText("Event unavailable in this section.");
+    view.changeEvent();
+    await screen.findByRole("heading", { name: "Newest Member" });
+
+    expect(screen.queryByText(WARNING)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry refresh" })).not.toBeInTheDocument();
+    expect(screen.queryByText(SUCCESS)).not.toBeInTheDocument();
+    expect(screen.queryByRole("progressbar", { name: "Loading members" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
+    expect(write).toHaveBeenCalledExactlyOnceWith("UnsubscribeFromUserGroup", { userGroupId: GROUP_ID });
   });
 });

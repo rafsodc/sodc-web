@@ -80,6 +80,7 @@ export default function SectionDetail({ sectionId, eventId, onBack }: SectionDet
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
+  const selectedEventId = eventId ?? location.pathname.match(/\/events\/([^/]+)$/)?.[1] ?? null;
 
   const [searchTerm, setSearchTerm] = useState("");
   const [page, setPage] = useState(1);
@@ -97,11 +98,10 @@ export default function SectionDetail({ sectionId, eventId, onBack }: SectionDet
     setRefreshingSubscription(false);
     setSubscriptionRefreshFailure(null);
     return () => subscriptionRequestGuard.invalidate();
-  }, [sectionId, subscriptionRequestGuard]);
+  }, [sectionId, selectedEventId, subscriptionRequestGuard]);
   const [sectionMembers, setSectionMembers] = useState<SectionMember[]>([]);
   const [loadingMembers, setLoadingMembers] = useState(true);
   const [errorMembers, setErrorMembers] = useState(false);
-  const selectedEventId = eventId ?? location.pathname.match(/\/events\/([^/]+)$/)?.[1] ?? null;
   // Keep the last verified descriptor through same-section revalidation. Clearing
   // rendered metadata must not retire a required post-save directory refresh.
   const [contentScope, setContentScope] = useState<SectionContentScope | null>(null);
@@ -511,17 +511,19 @@ export default function SectionDetail({ sectionId, eventId, onBack }: SectionDet
     const eventId = currentRoute.current.selectedEventId;
     const ownsRefreshView = () => subscriptionRequestGuard.isCurrent(requestToken) &&
       idsEqual(currentRoute.current.sectionId, sectionId) && currentRoute.current.selectedEventId === eventId;
-    const ownsRefresh = () => ownsRefreshView() &&
-      isSessionCurrent(session) && !isPrivateSessionSuspended(session) &&
+    const ownsRefreshNotice = () => ownsRefreshView() &&
+      isSessionCurrent(session) && !isPrivateSessionSuspended(session);
+    const ownsRefresh = () => ownsRefreshNotice() &&
       authorizationReadEpoch() === epoch && !privateReadsBlocked(session);
-    if (!ownsRefresh()) return;
-    setRefreshingSubscription(true);
-    // A pre-write directory request cannot satisfy this refresh. The automatic
-    // load and explicit wait below share only a read started after this fence.
-    membersRequestGuard.invalidate();
-    membersRead.current = null;
-    if (verifiedContentScope.current?.type === "MEMBERS") setLoadingMembers(true);
+    let refreshCompleted = false;
     try {
+      if (!ownsRefresh()) return;
+      setRefreshingSubscription(true);
+      // A pre-write directory request cannot satisfy this refresh. The automatic
+      // load and explicit wait below share only a read started after this fence.
+      membersRequestGuard.invalidate();
+      membersRead.current = null;
+      if (verifiedContentScope.current?.type === "MEMBERS") setLoadingMembers(true);
       const accessRefresh = invalidateUserSectionAccess(queryClient);
       void refetchSection();
       await accessRefresh;
@@ -546,6 +548,7 @@ export default function SectionDetail({ sectionId, eventId, onBack }: SectionDet
           if (membersOutcome.kind === "superseded" || latestSectionRead.current !== read) continue;
           if (!membersOutcome.loaded) throw new Error("Subscription view refresh incomplete");
         }
+        refreshCompleted = true;
         setSubscriptionRefreshFailure(null);
         setSnackbar({ open: true, message: successMessage, severity: "success" });
         return;
@@ -553,8 +556,10 @@ export default function SectionDetail({ sectionId, eventId, onBack }: SectionDet
     } catch (caught) {
       if (!ownsRefresh()) return;
       reportError("sections.subscription-refresh", caught);
-      setSubscriptionRefreshFailure(successMessage);
     } finally {
+      // A same-session authority interruption cannot publish data or success,
+      // but the saved change still needs a visible, read-only recovery action.
+      if (!refreshCompleted && ownsRefreshNotice()) setSubscriptionRefreshFailure(successMessage);
       // Busy state belongs to this view operation, while data/success also
       // require the original authority. An interrupted read must leave Retry
       // usable after the gate lifts without adopting a replacement's payload.
