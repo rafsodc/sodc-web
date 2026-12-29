@@ -6,9 +6,9 @@ The close-out audit located administration deletion/recovery coverage but lacked
 an integrated successful ticket-type deletion followed by warm Home, section and
 member booking visits. The merged #771 regression filled that named evidence
 gap for the original three cases below. Review of #771 also found deletion
-lifecycle defects. This separate #650 candidate changes the shared runtime
-cleanup and adds five offline regressions for those defects. It has not been
-deployed.
+lifecycle defects. This separate #650 candidate changes deletion cleanup and
+focus restoration, and extends the offline regressions for those defects. It
+has not been deployed.
 
 The permanent suite is
 [`TicketDeletion.departedFreshness.test.tsx`](../../src/features/admin/components/__tests__/TicketDeletion.departedFreshness.test.tsx).
@@ -51,7 +51,7 @@ fail closed. Local test runs also deny network access with macOS `sandbox-exec`.
 The same limitation applies to the 600 virtual ms in case 2: it is a bounded
 `setTimeout` observation, not a browser paint or transition-timing assertion.
 
-Five added cases exercise same-event task departure while a deletion is held:
+The lifecycle cases exercise same-event task departure while a deletion is held:
 
 - Ticket-type deletion succeeds after a replacement ticket editor opens.
 - Event deletion succeeds after a replacement event editor opens.
@@ -59,14 +59,27 @@ Five added cases exercise same-event task departure while a deletion is held:
   editor opens.
 - Event deletion returns a domain rejection after a replacement event editor
   opens.
-- Ticket-type deletion succeeds, then its departed administrative refresh fails
-  while the replacement ticket editor remains open.
+- Event or ticket-type deletion succeeds, then its departed administrative
+  refresh fails while the corresponding replacement editor remains open.
 
 These cases check that the old confirmation is released, the replacement editor
-and its draft survive, and the single-mutation lock is released. The rejection
-cases discard the departed operation's error. The failed-refresh case also
-checks that the rejection is consumed without a stale toast or retry action in
-the replacement editor. No deletion is retried.
+and its draft survive, and the single-mutation lock is released. Both successful
+and rejected deletions also check that the replacement title retains focus and
+accepts continued keyboard input after the old confirmation exits. The
+rejection cases discard the departed operation's error. The failed-refresh
+cases check that the rejection is consumed without the deletion's stale success
+toast or "Retry refresh" action. The latter assertion includes `hidden: true`
+so an action behind the replacement editor cannot escape the check. General
+query errors and their separate "Retry loading" control may still appear after
+a failed read. No deletion is retried.
+
+Four ordinary cancellation cases cover Cancel and Escape for event and
+ticket-type confirmations, checking that focus returns to the surviving opener
+without sending a mutation. Two current-view rejection cases check that the
+named confirmation stays visible through its transition window, retains the
+domain error, and leaves Delete and Cancel enabled. The shared
+[`ConfirmationDialog` tests](../../src/shared/components/__tests__/ConfirmationDialog.test.tsx)
+also preserve automatic focus return for callers that do not opt out.
 
 Home and section summaries do not contain ticket choices. Their event cards
 remain valid; the test does not manufacture a card change or require an extra
@@ -89,25 +102,65 @@ departure it closes the old delete confirmation without changing the replacement
 editor, its draft or navigation. The deletion target remains available during
 the MUI exit transition.
 
+Closing the old confirmation previously let MUI restore focus to the hidden
+Delete button that opened it, taking keystrokes away from the replacement
+editor. The deletion confirmation now disables automatic restoration from its
+first opening render; MUI captures that setting when the focus trap opens.
+Other confirmation callers retain the existing default. Each deletion request
+captures its opener, a distinct request identity and the exact originating
+`isCurrentView` activation. After the closing transition, focus returns only
+if that request and activation still own the close, the opener remains usable
+and visible, and focus is still in the closing confirmation or on the document
+fallback. A replacement editor that already owns focus is left alone. The
+focus change does not alter session or draft ownership.
+
 Ticket-type refresh always uses the existing `refreshSavedChange` path, which
-consumes departed refresh failures without showing a stale toast or retry
-action to the replacement editor. A domain-rejected deletion retains the
-existing error when its view is still current. After departure, that error is
-discarded and the old confirmation is released. Neither branch retries the
-deletion.
+consumes departed refresh failures without showing the deletion's own stale
+toast or "Retry refresh" action to the replacement editor. This does not
+suppress general query-error messages or their "Retry loading" action. A
+domain-rejected deletion retains the existing error when its view is still
+current. After departure, that error is discarded and the old confirmation is
+released. Neither branch retries the deletion.
 
 ## Discrimination and limits
 
-Against the pre-fix runtime, the five added lifecycle cases fail while the three
-original cases pass. The final candidate passes all eight cases. Five serial
-fault controls (exact-URL cleanup, leaving the old modal open, restoring the raw
-departed refresh, retaining the mutation lock, and closing replacement editors)
-all fail at relevant assertions without a test timeout. The runtime is restored
-byte for byte after each control. Root lint and the frontend TypeScript/Vite
-build pass under the warning-failing wrapper, with the existing Firebase
-mixed-import build notice. On Node 24.22.0, full frontend coverage passes:
-**170 files / 1,962 tests**, with **88.25% line coverage** and all configured
-thresholds met. No browser or live-service acceptance is claimed.
+At the initial `0619c3a` candidate, the five added lifecycle cases failed against
+the pre-fix runtime while the three original cases passed; all eight passed on
+that candidate. Five serial fault controls (exact-URL cleanup, leaving the old
+modal open, restoring the raw departed refresh, retaining the mutation lock,
+and closing replacement editors) failed at relevant assertions without a test
+timeout. The runtime was restored byte for byte after each control. Root lint
+and the frontend TypeScript/Vite build also passed under the warning-failing
+wrapper, with the existing Firebase mixed-import build notice. The historical
+Node 24.22.0 full-coverage run passed **170 files / 1,962 tests** and all configured
+coverage thresholds; it predates the focus changes and is not fresh validation
+of this revision.
+
+The expanded integrated deletion suite and shared confirmation suite pass
+**25 focused tests**. Ten serial fault controls fail at relevant assertions,
+with no test timeouts and byte-exact runtime restoration. Fresh full frontend
+coverage passes **170 files / 1,970 tests**, with **88.30% lines** and all
+configured thresholds met. Root lint and the production TypeScript/Vite build
+also pass; the existing Firebase mixed-import build notice remains.
+
+A loopback-only Chromium **156.0.8078.4** harness runs the real manager, MUI,
+session/query code and SDK against synthetic transport replies. With every
+post-write read delayed 1.5 seconds, the candidate passes **16/16** focus cases:
+departed event/ticket success and rejection with continued typing or Space,
+plus ordinary Cancel, Escape, rejected-then-Cancel and successful deletion.
+The `0619c3a` runtime fails all eight departed-editor cases and passes the eight
+ordinary cases. Neither variant attempts external access or emits an
+unexpected error; the two expected domain-rejection console errors per run
+are retained. Successful-deletion focus return is checked when the
+confirmation exits, before refresh removes its opener. This isolated browser
+harness is not live-service acceptance or validation in other browsers.
+
+Two existing limitations remain separate, unmodified work: after a failed
+administrative detail read, returning to the tickets tab can retain the deleted
+ticket in the catalogue without a warning; and the mutation lock belongs to
+one manager instance, so leaving the event and returning through a remount
+while deletion is pending can permit another confirmation for the same item.
+These are not outcomes corrected by this candidate.
 
 This is an offline administrator-session journey with synthetic successful
 access replies, not a backend authorization or live-service test. Existing

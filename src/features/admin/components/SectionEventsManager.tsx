@@ -379,6 +379,11 @@ export default function SectionEventsManager({
   const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deletionInFlight = useRef(false);
+  const deletionFocus = useRef<{
+    request: DeleteTarget;
+    opener: HTMLElement | null;
+    isCurrent: () => boolean;
+  } | null>(null);
 
   // Ticket types: which event we're managing ticket types for
   const [localEventId, setLocalEventId] = useState<string | null>(
@@ -1483,9 +1488,33 @@ export default function SectionEventsManager({
 
   const requestDeletion = (target: DeleteTarget) => {
     if (deletionInFlight.current) return;
+    const request: DeleteTarget = { ...target };
+    deletionFocus.current = {
+      request,
+      opener: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      isCurrent: isCurrentView,
+    };
     setDeleteError(null);
-    setDeleteTarget(target);
+    setDeleteTarget(request);
     setDeleteConfirmationOpen(true);
+  };
+
+  const restoreDeletionFocus = (request: DeleteTarget | null, root: HTMLDivElement | null) => {
+    const captured = deletionFocus.current;
+    if (deleteConfirmationOpen || !captured || captured.request !== request) return;
+    deletionFocus.current = null;
+    const opener = captured.opener;
+    if (!captured.isCurrent() || !opener?.isConnected || opener.matches(":disabled")) return;
+    const doc = opener.ownerDocument;
+    const active = doc.activeElement;
+    // A different editor may already own focus, even without a URL change.
+    if (active !== doc.body && active !== doc.documentElement && (!active || !root?.contains(active))) return;
+    for (let element: HTMLElement | null = opener; element; element = element.parentElement) {
+      const style = doc.defaultView?.getComputedStyle(element);
+      if (element.hidden || element.hasAttribute("inert") || element.getAttribute("aria-hidden") === "true" ||
+        style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return;
+    }
+    opener.focus({ preventScroll: true });
   };
 
   const cancelDeletion = () => {
@@ -1507,6 +1536,10 @@ export default function SectionEventsManager({
   const deleteConfirmation = (
     <ConfirmationDialog
       open={deleteConfirmationOpen}
+      // MUI captures this at opening. Restoring to a departed task's hidden
+      // Delete button would steal keystrokes from the replacement editor.
+      disableRestoreFocus
+      onExited={root => restoreDeletionFocus(deleteTarget, root)}
       title={
         deleteTarget?.kind === "event" ? "Delete event?" : "Delete ticket type?"
       }

@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { useId, useRef, type ReactNode } from "react";
 import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle } from "@mui/material";
 
 export interface ConfirmationDialogProps {
@@ -10,6 +10,8 @@ export interface ConfirmationDialogProps {
   pending?: boolean;
   pendingLabel?: string;
   error?: string | null;
+  disableRestoreFocus?: boolean;
+  onExited?: (root: HTMLDivElement | null) => void;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -23,16 +25,22 @@ export default function ConfirmationDialog({
   pending = false,
   pendingLabel = "Deleting…",
   error,
+  disableRestoreFocus = false,
+  onExited,
   onConfirm,
   onCancel,
 }: ConfirmationDialogProps) {
   const id = useId();
   const titleId = `${id}-title`;
   const descriptionId = `${id}-description`;
+  const rootRef = useRef<HTMLDivElement>(null);
 
   return (
     <Dialog
+      ref={rootRef}
       open={open}
+      disableRestoreFocus={disableRestoreFocus}
+      slotProps={{ transition: { onExited: () => onExited?.(rootRef.current) } }}
       onClose={() => { if (!pending) onCancel(); }}
       disableEscapeKeyDown={pending}
       aria-labelledby={titleId}

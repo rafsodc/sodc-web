@@ -232,9 +232,14 @@ async function warmJourney() {
   expect(getFreshSectionEventSummaries(queryClient, SECTION_ID)?.events[0].id).toBe(EVENT_ID);
   return mounted;
 }
-async function startDeletion(kind: "event" | "ticket type" = "ticket type") {
+async function openDeletion(kind: "event" | "ticket type") {
   await act(async () => navigateFrame(kind === "event" ? sectionManagementPath(SECTION_ID, "events") : eventManagementPath(SECTION_ID, EVENT_ID, "tickets")));
-  await userEvent.setup().click(await screen.findByRole("button", { name: `Delete ${kind === "event" ? EVENT_TITLE : DELETED_TITLE}` }));
+  const opener = await screen.findByRole("button", { name: `Delete ${kind === "event" ? EVENT_TITLE : DELETED_TITLE}` });
+  await userEvent.setup().click(opener);
+  return opener;
+}
+async function startDeletion(kind: "event" | "ticket type" = "ticket type") {
+  await openDeletion(kind);
   await userEvent.setup().click(within(screen.getByRole("dialog", { name: `Delete ${kind}?` })).getByRole("button", { name: "Delete" }));
   await waitFor(() => expect(write).toHaveBeenCalledOnce());
   expect(write.mock.calls[0]).toEqual([kind === "event" ? "DeleteEvent" : "DeleteTicketType", { id: kind === "event" ? EVENT_ID : DELETED_ID }]);
@@ -301,10 +306,10 @@ async function openReplacementDraft(kind: "event" | "ticket type") {
   return dialog;
 }
 
-function expectReplacementDraft(kind: "event" | "ticket type") {
+function expectReplacementDraft(kind: "event" | "ticket type", suffix = "") {
   const dialog = screen.getByRole("dialog", { name: kind === "event" ? "Add event" : "Add ticket type" });
   expect(dialog).toBeVisible();
-  expect(within(dialog).getByLabelText(/^title/i)).toHaveValue(`Unrelated ${kind} draft`);
+  expect(within(dialog).getByLabelText(/^title/i)).toHaveValue(`Unrelated ${kind} draft${suffix}`);
   if (kind === "ticket type") {
     expect(within(dialog).getByLabelText(/^price/i)).toHaveValue(17);
     expect(within(dialog).getByRole("combobox", { name: /access group/i })).toHaveValue(group.name);
@@ -407,10 +412,16 @@ describe("departed deletion confirmation lifecycle", () => {
     await warmJourney();
     await startDeletion(kind);
     await openReplacementDraft(kind);
+    const title = screen.getByLabelText(/^title/i);
+    act(() => title.focus());
+    expect(title).toHaveFocus();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
     await settleDeletion();
     expect(screen.queryByRole("dialog", { name: `Delete ${kind}?`, hidden: true })).not.toBeInTheDocument();
     expectReplacementDraft(kind);
+    expect(title).toHaveFocus();
+    await act(async () => { await settleObservedPromise(userEvent.setup().keyboard(" continued")); });
+    expectReplacementDraft(kind, " continued");
     expect(kind === "event" ? eventExists : ticketTypes.some(row => row.id === DELETED_ID)).toBe(false);
     expect(write).toHaveBeenCalledOnce();
     // Closing the replacement must not uncover a second, stuck confirmation.
@@ -424,6 +435,9 @@ describe("departed deletion confirmation lifecycle", () => {
     await warmJourney();
     await startDeletion(kind);
     await openReplacementDraft(kind);
+    const title = screen.getByLabelText(/^title/i);
+    act(() => title.focus());
+    expect(title).toHaveFocus();
     const readsBefore = adminReadCounts();
     const failure = new Error(kind === "event" ? "EVENT_HAS_TICKETS" : "TICKET_TYPE_IN_USE");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
@@ -431,6 +445,9 @@ describe("departed deletion confirmation lifecycle", () => {
     await expect(vi.mocked(execution.executeDataConnectMutation).mock.results[0].value).rejects.toBe(failure);
     expect(screen.queryByRole("dialog", { name: `Delete ${kind}?`, hidden: true })).not.toBeInTheDocument();
     expectReplacementDraft(kind);
+    expect(title).toHaveFocus();
+    await act(async () => { await settleObservedPromise(userEvent.setup().keyboard(" continued")); });
+    expectReplacementDraft(kind, " continued");
     expect(adminReadCounts()).toEqual(readsBefore);
     expect(eventExists).toBe(true);
     expect(ticketTypes.map(row => row.id)).toEqual([DELETED_ID, RETAINED_ID]);
@@ -446,34 +463,73 @@ describe("departed deletion confirmation lifecycle", () => {
     expect(write).toHaveBeenCalledOnce();
   }, 20_000);
 
-  it("consumes a failed departed ticket refresh without an unhandled rejection or replay, and fresh member reads still work", async () => {
+  it.each(["event", "ticket type"] as const)("consumes a failed departed %s refresh without an unhandled rejection or replay, and fresh member reads still work", async kind => {
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);
     try {
       await warmJourney();
-      await startDeletion();
-      await openReplacementDraft("ticket type");
+      await startDeletion(kind);
+      await openReplacementDraft(kind);
       const failure = new Error("Synthetic post-delete detail read failure");
-      failingRead = { name: "GetEventById", error: failure };
+      failingRead = { name: kind === "event" ? "GetEventsForSection" : "GetEventById", error: failure };
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
       await settleDeletion({ refreshError: failure });
       // Node reports an unhandled async event-handler rejection at a host-turn
       // boundary; do not replace that observation with an immediate negative.
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(unhandled).not.toHaveBeenCalled();
-      expect(queryClient.getQueryState(detailKey())?.isInvalidated).toBe(true);
-      expect(screen.queryByRole("dialog", { name: "Delete ticket type?", hidden: true })).not.toBeInTheDocument();
-      expectReplacementDraft("ticket type");
-      expect(screen.queryByRole("button", { name: "Retry refresh" })).not.toBeInTheDocument();
-      expect(screen.queryByText("Ticket type deleted", { exact: true })).not.toBeInTheDocument();
+      const failedKey = kind === "event" ? dataConnectQueryOptions(getEventsForSectionRef(context.dc, { sectionId: SECTION_ID })).queryKey : detailKey();
+      expect(queryClient.getQueryState(failedKey)?.isInvalidated).toBe(true);
+      expect(screen.queryByRole("dialog", { name: `Delete ${kind}?`, hidden: true })).not.toBeInTheDocument();
+      expectReplacementDraft(kind);
+      expect(screen.queryByRole("button", { name: "Retry refresh", hidden: true })).not.toBeInTheDocument();
+      expect(screen.queryByText(kind === "event" ? `Event "${EVENT_TITLE}" deleted` : "Ticket type deleted", { exact: true })).not.toBeInTheDocument();
       expect(write).toHaveBeenCalledOnce();
       failingRead = undefined;
       vi.useRealTimers();
       await act(async () => navigateFrame("/"));
-      await homeToBooking();
-      expect(screen.queryByRole("radio", { name: new RegExp(DELETED_TITLE) })).not.toBeInTheDocument();
-      expect(screen.getByRole("textbox", { name: "Dietary requirements" })).toHaveValue(DIETARY_DRAFT);
+      if (kind === "ticket type") {
+        await homeToBooking();
+        expect(screen.queryByRole("radio", { name: new RegExp(DELETED_TITLE) })).not.toBeInTheDocument();
+        expect(screen.getByRole("textbox", { name: "Dietary requirements" })).toHaveValue(DIETARY_DRAFT);
+      } else {
+        const home = await screen.findByRole("main", { name: "Member Home" });
+        await within(home).findByText(/^Nothing in the diary yet/);
+        expect(within(home).queryByText(EVENT_TITLE)).not.toBeInTheDocument();
+      }
       expect(write).toHaveBeenCalledOnce();
     } finally { process.off("unhandledRejection", unhandled); }
+  }, 20_000);
+
+  it.each([
+    ["event", "Cancel"], ["event", "Escape"],
+    ["ticket type", "Cancel"], ["ticket type", "Escape"],
+  ] as const)("returns focus to the surviving %s opener after ordinary %s", async (kind, action) => {
+    await warmJourney();
+    const opener = await openDeletion(kind);
+    const dialog = screen.getByRole("dialog", { name: `Delete ${kind}?` });
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    const user = userEvent.setup();
+    if (action === "Cancel") await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    else await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument());
+    expect(opener).toHaveFocus();
+    expect(write).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it.each(["event", "ticket type"] as const)("keeps a current-view rejected %s confirmation usable through its transition window", async kind => {
+    await warmJourney();
+    await startDeletion(kind);
+    const failure = new Error(kind === "event" ? "EVENT_HAS_TICKETS" : "TICKET_TYPE_IN_USE");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
+    await settleDeletion({ writeError: failure });
+    const dialog = screen.getByRole("dialog", { name: `Delete ${kind}?` });
+    expect(dialog).toBeVisible();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(kind === "event"
+      ? "This event cannot be deleted because tickets already exist."
+      : "This ticket type cannot be deleted because tickets already exist.");
+    expect(within(dialog).getByRole("button", { name: "Delete" })).toBeEnabled();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(write).toHaveBeenCalledOnce();
   }, 20_000);
 });
