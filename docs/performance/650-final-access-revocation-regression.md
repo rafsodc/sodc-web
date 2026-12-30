@@ -38,7 +38,8 @@ The new cases cover:
    reach the unavailable boundary. The existing bounded two-second assertion
    is a DOM freshness check, not a latency or paint SLA.
 3. Replace the originating editor with an unsaved Create Section draft. After
-   completion and the existing 600 ms real-timer MUI exit observation, the
+   completion and a 600 ms real-timer MUI exit observation in twelve 50 ms
+   React `act` steps, the
    route, dialog, name/description and enabled Create action remain. The draft
    also survives subsequent SPA departure/return; it is never submitted.
 4. Retire the session to signed-out before completion.
@@ -83,6 +84,29 @@ final SDK/callable transport replies are synthetic.
 The failures identify wrong operation arguments, missing invalidation, stale
 mounted headings/summary, a closed replacement dialog and a resolved obsolete
 session operation respectively. They do not rely on an overall test timeout.
+
+### Replacement-editor observation follow-up
+
+The original replacement-editor test put its whole 600 ms wait inside one
+`act`. That could batch a delayed close until the end of the wait, leaving an
+exiting MUI dialog visible to the assertions. The observation now flushes React
+between twelve 50 ms real-timer steps. This changes only the test.
+
+Serial controls inject a close into the common post-write path, covering both
+the BOOKER-preserving upsert and final-link revoke. The original wait misses
+both cases at 100 ms and 300 ms; the revised wait catches both cases at 0 ms,
+100 ms and 300 ms. Every caught control fails a dialog assertion, without an
+overall test timeout or load error. Runtime and test files are restored
+byte-exactly after each control. The unmodified twelve-case journey passes.
+This remains a bounded observation: it does not cover arbitrary future
+callbacks or guarantee that a close near the window's end finishes its exit.
+
+The original archived patch includes all three PR files. Its new-document
+block was appended last, whereas Git's canonical diff places it first. All
+three file blocks are byte-identical and the stable patch IDs match; the
+different whole-patch hashes reflect ordering, not an omitted document. The
+original archives remain unchanged, and the follow-up evidence retains a
+canonical Git patch and this comparison.
 
 Setup records remain separate: an initial temporary-directory creation was
 corrected; the first lint/build invocations could not locate `npm` in their

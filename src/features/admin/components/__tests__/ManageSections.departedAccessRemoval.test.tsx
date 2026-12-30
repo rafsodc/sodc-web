@@ -376,9 +376,13 @@ describe("departed section ACCESS-purpose removal", () => {
     fireEvent.change(description, { target: { value: DRAFT_DESCRIPTION } });
     await completeRemoval();
     // An accidentally closed MUI dialog stays in the DOM during its exit.
-    // Observe past that exit before leaving the replacement route ourselves.
-    // This bounded real-timer observation is not an arbitrary-future guarantee.
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    // Flush React between short real-timer steps, so a close during the wait
+    // can render and finish its exit before we assert. One 600 ms act would
+    // batch that close until the end and could inspect an exiting dialog.
+    // This bounded observation is not an arbitrary-future guarantee.
+    for (let tick = 0; tick < 12; tick += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    }
     expect(screen.getByLabelText("Current route")).toHaveTextContent("/admin/sections?create=section");
     expect(screen.getByRole("dialog", { name: "Create Section" })).toBe(replacement);
     expect(name).toHaveValue(DRAFT_NAME);
