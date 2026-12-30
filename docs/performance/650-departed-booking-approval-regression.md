@@ -45,8 +45,9 @@ accepted by the fake transport.
 3. Replace approval with an unrelated unsaved ticket editor. Its title,
    price, access group and enabled Save survive completion and an actual SPA
    departure/revisit, without submission or stale booking-approval feedback.
-   The existing success-text check remains after completion. Visible page
-   alerts must be absent there and again after the draft revisit.
+   The existing success-text check remains after completion. Rendered DOM
+   alerts must be absent there and after the draft revisit, including page
+   content hidden from the accessibility tree by the open dialog.
 4. Sign out before completion.
 5. Replace the UID before completion. In both retirement cases the synthetic
    backend can commit once, but the real wrapper rejects the old response as
@@ -143,13 +144,14 @@ were not retained. Existing Firebase build notices remain in the raw output.
 No application/runtime fix, live fixture or deployment occurred. #650 stays
 open with its global freshness criterion unchecked.
 
-## Review follow-up
+## First review follow-up at `84452c2a` (historical)
 
 Independent review at `47396912` found no blocking finding and confirmed the
-original twelve controls. Three optional assertion gaps are now closed:
+original twelve controls. That follow-up addressed three optional gaps:
 
-- The replacement editor must show no visible page alert after ACK and after
-  SPA revisit, in addition to the existing stale-success-text assertion.
+- The replacement editor added ordinary-role-query alert absence after ACK
+  and SPA revisit, alongside the stale-success-text assertion. Re-review later
+  showed this missed accessibility-hidden page content; see below.
 - Replacement `GetMyBookings` and `GetMyBookingsForEvent` query data must have
   the exact replacement UID and empty booking arrays before and after ACK.
   Before/after snapshots cannot validate a fixture baseline that was already
@@ -171,7 +173,7 @@ version:
 
 All eight runs produce the expected result. Both delayed-error runs record
 exactly one scheduled/fired callback; their observer makes no teardown
-assertion. Revised failures are the new visible-alert, exact-own-data or
+assertion. Revised failures are the then-new ordinary-alert, exact-own-data or
 pre-ACK refresh/invalidation count assertions, with no overall timeout,
 load/transform failure or cross-case leakage. Source bytes restore after each.
 
@@ -182,3 +184,42 @@ twelve-control figures above remain historical and were not rerun for this
 assertion-only follow-up. Full frontend coverage, Functions and real-browser
 acceptance remain outside local follow-up validation. No permission,
 verification, application, draft or session runtime changed; no deployment.
+
+## Background-alert follow-up
+
+Re-review of `84452c2a` confirmed own-booking isolation and the pre-ACK guard,
+but found a Low gap in the alert check. MUI hides background page content from
+the accessibility tree while its dialog is open. Ordinary role queries miss
+that content. The first stale-error control used `setError`, which rendered
+an additional alert inside the dialog and did not establish background-only
+warning coverage.
+
+Both alert checks now use `queryAllByRole("alert", { hidden: true })`.
+They require no rendered DOM alert after ACK or the draft revisit, including
+the accessibility-hidden page behind the dialog. This is not a paint or
+real-browser visibility claim. Every other test byte remains unchanged.
+
+A `refreshFailure` warning injected after the departed refresh renders only
+behind the open ticket dialog. Four fresh-process control runs compare the
+exact previous and revised tests:
+
+| Warning injection | Previous case | Revised case |
+| --- | --- | --- |
+| Immediate | Pass | Fail at hidden-inclusive alert assertion |
+| After 100 ms | Pass | Fail at hidden-inclusive alert assertion |
+
+Immediately before that assertion, a temporary in-body witness records one
+marked alert, zero ordinary-query alerts, an open dialog, an `aria-hidden`
+ancestor and the warning outside the dialog. The witness only records data;
+it adds no assertion or teardown behavior. Each injection applies once; the
+delayed timer schedules/fires once. Both revised failures come from the
+intended test-body assertion, without overall timeouts, load errors or
+cross-case leakage. Runtime and test mutations restore byte-exactly.
+
+Focused cases pass 5/5; the same thirteen related suites pass 288/288, root
+lint and TypeScript/Vite build pass on Node 24.22.0 through the warning wrapper
+and external-access denial. No baseline validation rerun was needed. The
+original twelve controls and first four paired faults remain historical;
+they were not rerun for the two-option correction. Earlier archives remain
+unchanged. Application permissions, verification, sessions and drafts remain
+unchanged; no live business action or deployment occurred.

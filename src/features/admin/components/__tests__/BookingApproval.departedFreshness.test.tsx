@@ -339,12 +339,12 @@ describe("booking approval completing after leaving administration", () => {
     expect(cachedApproval(adminKey())?.event?.bookings[0]?.approvalStatus).toBe("APPROVED");
     expectDraft();
     expect(screen.queryByText("Booking revision approved", { exact: true })).not.toBeInTheDocument();
-    expect(screen.queryAllByRole("alert")).toHaveLength(0);
+    expect(screen.queryAllByRole("alert", { hidden: true })).toHaveLength(0);
     await move("/elsewhere"); await screen.findByText("Outside administration");
     expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument();
     await move(ticketEditorPath(SECTION_ID, EVENT_ID)); await screen.findByRole("dialog", { name: "Add ticket type" });
     expectDraft();
-    expect(screen.queryAllByRole("alert")).toHaveLength(0);
+    expect(screen.queryAllByRole("alert", { hidden: true })).toHaveLength(0);
     expect(isSessionCurrent(session)).toBe(true); expectUnpaid();
   }, 30_000);
 
