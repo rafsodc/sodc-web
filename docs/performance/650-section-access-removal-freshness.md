@@ -315,8 +315,11 @@ added and catches it. The original control result is retained separately.
 
 No physical device, live browser, other browser engine, cross-client push,
 failed group refresh, aggregate preferences UI,
-or all-purpose/all-consumer census is established here. BOOKER retention tests
-the partial-purpose upsert branch, not whole-link revocation. The existing
+or all-purpose/all-consumer census is established here. In the original #773
+cohort, BOOKER retention tests the partial-purpose upsert branch, not whole-link
+revocation. A later test-only [final ACCESS-link revocation follow-up](650-final-access-revocation-regression.md)
+adds five offline whole-link variants on the unchanged #773 runtime; it does
+not expand the historical live acceptance. The existing
 section-save and deletion fixes and their qualified release records are
 unchanged. Wider section-purpose/group and managed-ticket assertions remain
 separate work, and #650's global mutation-freshness criterion stays open.

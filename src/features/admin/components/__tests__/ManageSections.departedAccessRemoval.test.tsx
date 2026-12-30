@@ -64,7 +64,11 @@ let queryClient: QueryClient;
 let owner: ReturnType<typeof createSessionLifecycle>;
 let uninstallRuntime: () => void;
 let navigateFrame: ReturnType<typeof useNavigate>;
+type RemovalKind = "preserve-booker" | "revoke-final-access";
+const removalKinds: RemovalKind[] = ["preserve-booker", "revoke-final-access"];
+let removalKind: RemovalKind;
 let purposes: SectionUserGroupPurpose[];
+let linkExists: boolean;
 let serverAdminAccess: boolean;
 let includeUnrelatedSection: boolean;
 let event: {
@@ -82,14 +86,14 @@ const unexpectedFetch = vi.fn(() => { throw new Error("unexpected-network"); });
 const unexpectedXhr = vi.fn(() => { throw new Error("unexpected-network"); });
 const unexpectedOperation = vi.fn((kind: string, name: string) => { throw new Error(`Unmodelled ${kind}: ${name}`); });
 
-const hasAccess = () => purposes.includes(SectionUserGroupPurpose.ACCESS);
+const hasAccess = () => linkExists && purposes.includes(SectionUserGroupPurpose.ACCESS);
 const serverAllowsAccess = () => hasAccess() || serverAdminAccess;
-const sectionWithPurposes = () => copy({ ...section, purposeLinks: [{ purposes, userGroup: group }] });
+const sectionWithPurposes = () => copy({ ...section, purposeLinks: linkExists ? [{ purposes, userGroup: group }] : [] });
 function accessibleSections() {
   return copy({ user: {
     id: context.uid, membershipStatus: MembershipStatus.REGULAR,
     userGroups: [{ userGroup: { ...group, purposeLinks: [
-      { purposes, section },
+      ...(linkExists ? [{ purposes, section }] : []),
       ...(includeUnrelatedSection ? [{ purposes: [SectionUserGroupPurpose.ACCESS], section: {
         ...section, id: "66666666-6666-4666-8666-666666666666", name: "Unrelated navigation section",
       } }] : []),
@@ -147,9 +151,12 @@ beforeEach(() => {
   vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(unexpectedXhr);
   vi.spyOn(window, "confirm").mockReturnValue(true);
   clients.clear(); owners.clear(); releaseRemoval = undefined; pendingRemoval = undefined;
-  // BOOKER is deliberately retained. Removing ACCESS is an upsert, not a
-  // whole-link revoke. There is no alternate ACCESS/MODERATOR/status grant.
+  // Default #773 branch retains BOOKER. The final-ACCESS cases instead delete
+  // the whole link, while preserving this user's explicit group membership.
+  // Neither branch has an alternate ACCESS/MODERATOR/status grant.
+  removalKind = "preserve-booker";
   purposes = [SectionUserGroupPurpose.ACCESS, SectionUserGroupPurpose.BOOKER];
+  linkExists = true;
   serverAdminAccess = false;
   includeUnrelatedSection = false;
   const tomorrow = Date.now() + 86_400_000;
@@ -179,14 +186,21 @@ beforeEach(() => {
     }
     return { data: copy(data), extensions: {} };
   });
-  write.mockImplementation((name: string, variables: { sectionId: string; userGroupId: string; purposes: SectionUserGroupPurpose[] }) => {
-    if (name !== "GrantUserGroupToSectionForPurpose") return unexpectedOperation("access-removal mutation", name);
-    expect(variables).toEqual({ sectionId: SECTION_ID, userGroupId: GROUP_ID, purposes: [SectionUserGroupPurpose.BOOKER] });
+  write.mockImplementation((name: string, variables: { sectionId: string; userGroupId: string; purposes?: SectionUserGroupPurpose[] }) => {
+    const revoking = removalKind === "revoke-final-access";
+    const expectedOperation = revoking ? "RevokeUserGroupFromSectionForPurpose" : "GrantUserGroupToSectionForPurpose";
+    if (name !== expectedOperation) return unexpectedOperation("access-removal mutation", name);
+    expect(variables).toEqual({ sectionId: SECTION_ID, userGroupId: GROUP_ID,
+      ...(revoking ? {} : { purposes: [SectionUserGroupPurpose.BOOKER] }),
+    });
     pendingRemoval = new Promise(resolve => {
       releaseRemoval = () => {
         releaseRemoval = undefined;
-        purposes = [...variables.purposes];
-        resolve({ data: { sectionUserGroupPurposeLink_upsert: { sectionId: SECTION_ID, userGroupId: GROUP_ID } }, extensions: {} });
+        linkExists = !revoking;
+        purposes = revoking ? [] : [...variables.purposes!];
+        resolve({ data: { [revoking ? "sectionUserGroupPurposeLink_delete" : "sectionUserGroupPurposeLink_upsert"]: {
+          sectionId: SECTION_ID, userGroupId: GROUP_ID,
+        } }, extensions: {} });
       };
     });
     return pendingRemoval;
@@ -245,7 +259,10 @@ async function expectWarmHome() {
   expect(linkTo(home, sectionPath(SECTION_ID))).toBeInTheDocument();
   expect(navigationHasSection()).toBe(true);
 }
-async function startRemoval() {
+async function startRemoval(kind: RemovalKind = "preserve-booker") {
+  removalKind = kind;
+  purposes = kind === "revoke-final-access" ? [SectionUserGroupPurpose.ACCESS]
+    : [SectionUserGroupPurpose.ACCESS, SectionUserGroupPurpose.BOOKER];
   render(view());
   await expectWarmHome();
   expect(sectionReads()).toBe(1);
@@ -261,10 +278,14 @@ async function startRemoval() {
   const remove = await within(editor).findByRole("button", { name: `Remove ${GROUP_NAME} from the access purpose in ${SECTION_NAME}` });
   await userEvent.setup().click(remove);
   await waitFor(() => expect(write).toHaveBeenCalledOnce());
-  expect(write.mock.calls[0]).toEqual(["GrantUserGroupToSectionForPurpose", {
-    sectionId: SECTION_ID, userGroupId: GROUP_ID, purposes: [SectionUserGroupPurpose.BOOKER],
+  expect(write.mock.calls[0]).toEqual([kind === "revoke-final-access"
+    ? "RevokeUserGroupFromSectionForPurpose" : "GrantUserGroupToSectionForPurpose", {
+    sectionId: SECTION_ID, userGroupId: GROUP_ID,
+    ...(kind === "revoke-final-access" ? {} : { purposes: [SectionUserGroupPurpose.BOOKER] }),
   }]);
-  expect(purposes).toEqual([SectionUserGroupPurpose.ACCESS, SectionUserGroupPurpose.BOOKER]);
+  expect(linkExists).toBe(true);
+  expect(purposes).toEqual(kind === "revoke-final-access" ? [SectionUserGroupPurpose.ACCESS]
+    : [SectionUserGroupPurpose.ACCESS, SectionUserGroupPurpose.BOOKER]);
   expect(invalidation.invalidateSectionsForUser).not.toHaveBeenCalled();
 }
 async function completeRemoval() {
@@ -273,22 +294,35 @@ async function completeRemoval() {
   // shared refresh, rather than a receipt from the unrelated section-save path.
   await waitFor(() => expect(invalidation.invalidateSectionsForUser).toHaveBeenCalledOnce());
   await act(async () => { await vi.mocked(invalidation.invalidateSectionsForUser).mock.results[0].value; });
-  expect(purposes).toEqual([SectionUserGroupPurpose.BOOKER]);
+  expect(linkExists).toBe(removalKind !== "revoke-final-access");
+  expect(purposes).toEqual(removalKind === "revoke-final-access" ? [] : [SectionUserGroupPurpose.BOOKER]);
   await waitFor(() => expect(navigationHasSection()).toBe(false));
   expect(write).toHaveBeenCalledOnce();
 }
-async function expectSdkPurposesCurrent() {
+async function expectSdkLinkCurrent() {
   const readsBefore = read.mock.calls.length;
   const navigation = await executeQuery(getSectionsForUserRef(context.dc));
   const detail = await executeQuery(getSectionByIdRef(context.dc, { id: SECTION_ID }));
-  expect(navigation.data.user?.userGroups[0].userGroup.purposeLinks[0].purposes).toEqual([SectionUserGroupPurpose.BOOKER]);
-  expect(detail.data.section?.purposeLinks[0].purposes).toEqual([SectionUserGroupPurpose.BOOKER]);
+  // Deleting the section link must not manufacture removal of group membership,
+  // or leave an empty-purpose tombstone in either real SDK query cache.
+  expect(navigation.data.user?.userGroups.map(row => row.userGroup.id)).toEqual([GROUP_ID]);
+  const navigationLinks = navigation.data.user?.userGroups[0].userGroup.purposeLinks;
+  const detailLinks = detail.data.section?.purposeLinks;
+  if (removalKind === "revoke-final-access") {
+    expect(navigationLinks).toEqual([]);
+    expect(detailLinks).toEqual([]);
+  } else {
+    expect(navigationLinks).toHaveLength(1);
+    expect(detailLinks).toHaveLength(1);
+    expect(navigationLinks?.[0].purposes).toEqual([SectionUserGroupPurpose.BOOKER]);
+    expect(detailLinks?.[0].purposes).toEqual([SectionUserGroupPurpose.BOOKER]);
+  }
   expect(read).toHaveBeenCalledTimes(readsBefore);
 }
 
 describe("departed section ACCESS-purpose removal", () => {
-  it("refreshes warm Home/navigation and retires events while preserving BOOKER", async () => {
-    await startRemoval();
+  it.each(removalKinds)("refreshes warm Home/navigation and retires events after %s", async kind => {
+    await startRemoval(kind);
     const summary = getFreshSectionEventSummaries(queryClient, SECTION_ID)!;
     const lateSummary = captureSectionEventSummaryRead(queryClient, SECTION_ID);
     const currentSession = captureSession();
@@ -307,7 +341,7 @@ describe("departed section ACCESS-purpose removal", () => {
     expect(getFreshSectionEventSummaries(queryClient, SECTION_ID)).toBeUndefined();
     rememberSectionEventSummaries(queryClient, summary, lateSummary);
     expect(getFreshSectionEventSummaries(queryClient, SECTION_ID)).toBeUndefined();
-    await expectSdkPurposesCurrent();
+    await expectSdkLinkCurrent();
     // A direct revisit must use the synthetic server's now-denied metadata,
     // without starting another event payload or repeating the mutation.
     const eventCalls = callable.mock.calls.filter(([name]) => name === "getEventForUser").length;
@@ -318,8 +352,8 @@ describe("departed section ACCESS-purpose removal", () => {
     expect(write).toHaveBeenCalledOnce();
   }, 20_000);
 
-  it("retires an event already reopened while the ACCESS removal is held", async () => {
-    await startRemoval();
+  it.each(removalKinds)("retires an event already reopened while %s is held", async kind => {
+    await startRemoval(kind);
     await act(async () => navigateFrame(memberEventPath(SECTION_ID, EVENT_ID)));
     await screen.findByRole("heading", { name: EVENT_TITLE, level: 2 });
     await completeRemoval();
@@ -332,8 +366,8 @@ describe("departed section ACCESS-purpose removal", () => {
     }, { timeout: 2_000, onTimeout: error => error });
   }, 20_000);
 
-  it("preserves the replacement Create editor and its unsaved draft", async () => {
-    await startRemoval();
+  it.each(removalKinds)("preserves the replacement Create editor and its draft after %s", async kind => {
+    await startRemoval(kind);
     await act(async () => navigateFrame("/admin/sections?create=section"));
     const replacement = await screen.findByRole("dialog", { name: "Create Section" });
     const name = within(replacement).getByLabelText("Section Name");
@@ -399,8 +433,9 @@ describe("departed section ACCESS-purpose removal", () => {
     expect(write).toHaveBeenCalledOnce();
   }, 20_000);
 
-  it.each([null, "replacement-admin"])("cannot refresh replacement caches/drafts after session retirement to %s", async uid => {
-    await startRemoval();
+  it.each(removalKinds.flatMap(kind => [null, "replacement-admin"].map(uid => ({ kind, uid }))))(
+    "cannot refresh replacement caches/drafts after $kind and session retirement to $uid", async ({ kind, uid }) => {
+    await startRemoval(kind);
     const mutation = vi.mocked(execution.executeDataConnectMutation).mock.results[0].value;
     const sdkNavigationBeforeRetirement = copy((await executeQuery(getSectionsForUserRef(context.dc))).data);
     const oldSession = captureSession();
@@ -425,7 +460,8 @@ describe("departed section ACCESS-purpose removal", () => {
       releaseRemoval!(); await pendingRemoval;
       await expect(mutation).rejects.toBeInstanceOf(SessionChangedError);
     });
-    expect(purposes).toEqual([SectionUserGroupPurpose.BOOKER]);
+    expect(linkExists).toBe(kind !== "revoke-final-access");
+    expect(purposes).toEqual(kind === "revoke-final-access" ? [] : [SectionUserGroupPurpose.BOOKER]);
     expect(invalidation.invalidateSectionsForUser).not.toHaveBeenCalled();
     fences.forEach(spy => expect(spy).not.toHaveBeenCalled());
     expect(read).toHaveBeenCalledTimes(readsBeforeCompletion);
