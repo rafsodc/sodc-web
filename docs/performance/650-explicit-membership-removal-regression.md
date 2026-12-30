@@ -136,3 +136,8 @@ The unchanged runtime still passes five cases. The follow-up repeats the eight
 related suites, lint and TypeScript/Vite build; exact results are recorded in
 its separate evidence archive. The original six-fault records above remain
 historical validation, not a claimed rerun of those controls at the follow-up.
+
+A separate [User Groups screen regression](650-user-groups-membership-removal-regression.md)
+exercises that screen's own removal handler and its deliberate post-departure
+group-detail refresh. It does not broaden this per-user-panel cohort's
+historical scope or live acceptance.
