@@ -128,3 +128,9 @@ Failed refresh/retry, alternate ACCESS/MODERATOR/status grants, aggregate
 preferences, wider group administration and managed-ticket consumers remain
 separate scope. #650's global mutation-freshness criterion remains open. The
 new tests and controls make no performance-gain claim.
+
+A separate [explicit membership-removal regression](650-explicit-membership-removal-regression.md)
+checks the `UserGroupMemberships` entry point after departure, retaining this
+section/group link and preserving authoritative administrator viewing. It does
+not expand this cohort's historical live acceptance or cover every group
+administration entry point.
