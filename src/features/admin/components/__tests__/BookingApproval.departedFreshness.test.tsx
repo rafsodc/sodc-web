@@ -85,6 +85,7 @@ let navigateFrame: ReturnType<typeof useNavigate>;
 let booking: EventBookingAdminRow;
 let releaseApproval: (() => void) | undefined;
 let pendingApproval: Promise<unknown> | undefined;
+let heldApprovalActivity: { refreshes: number; invalidations: number } | undefined;
 const clients = new Set<QueryClient>();
 const owners = new Set<ReturnType<typeof createSessionLifecycle>>();
 const read = vi.fn();
@@ -130,7 +131,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", unexpectedFetch);
   vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(unexpectedXhr);
   clients.clear(); owners.clear(); unexpectedOperations.length = 0;
-  releaseApproval = undefined; pendingApproval = undefined; booking = newBooking();
+  releaseApproval = undefined; pendingApproval = undefined; heldApprovalActivity = undefined; booking = newBooking();
   queryClient = newClient(); vi.spyOn(queryClient, "invalidateQueries"); installOwner("approval-admin");
   // Default generated preference refs and app readers share this real SDK.
   app = initializeApp({ projectId: "offline-departed-booking-approval", apiKey: "fake" });
@@ -208,6 +209,11 @@ async function startApproval() {
   await user.click(await screen.findByRole("button", { name: "Review change" }));
   const dialog = screen.getByRole("dialog", { name: /Review booking change.*Revision 7/ });
   fireEvent.change(within(dialog).getByRole("textbox", { name: "Moderator note" }), { target: { value: `  ${NOTE}  ` } });
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  heldApprovalActivity = {
+    refreshes: vi.mocked(authoritativeDataConnect.refreshDataConnectQuery).mock.calls.length,
+    invalidations: vi.mocked(queryClient.invalidateQueries).mock.calls.length,
+  };
   await user.click(within(dialog).getByRole("button", { name: "Approve revision" }));
   await waitFor(() => expect(approvalCalls()).toHaveLength(1));
   expect(approvalCalls()[0]).toEqual(["reviewBookingRevision", { bookingId: BOOKING_ID, expectedRevisionNumber: REVISION, decision: "APPROVED", moderatorNote: NOTE }]);
@@ -224,6 +230,14 @@ async function steppedWait() {
   await new Promise<void>(resolve => setImmediate(resolve));
 }
 async function settleApproval(sessionChanged = false) {
+  if (!sessionChanged) {
+    // Capture before the click, then inspect at the held destination. Ordinary
+    // route reads are allowed; post-decision refresh must wait for its ACK.
+    await steppedWait();
+    expect(heldApprovalActivity).toBeDefined();
+    expect(authoritativeDataConnect.refreshDataConnectQuery).toHaveBeenCalledTimes(heldApprovalActivity!.refreshes);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(heldApprovalActivity!.invalidations);
+  }
   await act(async () => {
     releaseApproval!(); await pendingApproval;
     const wrapped = vi.mocked(firebaseFunctions.reviewBookingRevision).mock.results[0].value;
@@ -246,6 +260,12 @@ function expectUnpaid() {
   expect(queryClient.getQueryData(dataConnectQueryOptions(getMyTicketOrdersRef(context.dc)).queryKey)).toEqual({ user: { id: context.uid, ticketOrders: [] } });
   expect(callable.mock.calls.map(([name]) => name)).not.toContain("createEventBookingCheckoutSession");
   expect(approvalCalls()).toHaveLength(1);
+}
+function expectReplacementOwnBookings() {
+  expect(queryClient.getQueryData(dataConnectQueryOptions(getMyBookingsRef(context.dc)).queryKey))
+    .toEqual({ user: { id: "replacement-admin", bookings: [] } });
+  expect(queryClient.getQueryData(dataConnectQueryOptions(getMyBookingsForEventRef(context.dc, { eventId: EVENT_ID })).queryKey))
+    .toEqual({ user: { id: "replacement-admin", bookings: [], bookingTicketOrders: [] } });
 }
 async function openReplacementDraft(title = DRAFT_TITLE) {
   await move(ticketEditorPath(SECTION_ID, EVENT_ID));
@@ -319,10 +339,13 @@ describe("booking approval completing after leaving administration", () => {
     expect(cachedApproval(adminKey())?.event?.bookings[0]?.approvalStatus).toBe("APPROVED");
     expectDraft();
     expect(screen.queryByText("Booking revision approved", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("alert")).toHaveLength(0);
     await move("/elsewhere"); await screen.findByText("Outside administration");
     expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument();
     await move(ticketEditorPath(SECTION_ID, EVENT_ID)); await screen.findByRole("dialog", { name: "Add ticket type" });
-    expectDraft(); expect(isSessionCurrent(session)).toBe(true); expectUnpaid();
+    expectDraft();
+    expect(screen.queryAllByRole("alert")).toHaveLength(0);
+    expect(isSessionCurrent(session)).toBe(true); expectUnpaid();
   }, 30_000);
 
   it.each(["signout", "replacement UID"] as const)("fences the held real callable after %s with no old refresh or draft/cache overwrite", async boundary => {
@@ -336,6 +359,7 @@ describe("booking approval completing after leaving administration", () => {
       render(view("/elsewhere")); await openReplacementDraft("Replacement account draft");
       await queryClient.fetchQuery(dataConnectQueryOptions(getMyBookingsForEventRef(context.dc, { eventId: EVENT_ID })));
       await queryClient.fetchQuery(dataConnectQueryOptions(getMyBookingsRef(context.dc)));
+      expectReplacementOwnBookings();
       await queryClient.fetchQuery(dataConnectQueryOptions(getMyTicketOrdersRef(context.dc)));
       await queryClient.fetchQuery(dataConnectQueryOptions(getMyBookingPaymentAdjustmentsRef(context.dc)));
       await queryClient.fetchQuery(dataConnectQueryOptions(listEventBookingsForAdminRef(context.dc, { eventId: EVENT_ID })));
@@ -359,7 +383,7 @@ describe("booking approval completing after leaving administration", () => {
     expect(read).toHaveBeenCalledTimes(readsBefore); expect(callable).toHaveBeenCalledTimes(callablesBefore);
     expect(authoritativeDataConnect.refreshDataConnectQuery).toHaveBeenCalledTimes(refreshesBefore);
     expect(approvalCalls()).toHaveLength(1);
-    if (replacementSession) { expect(isSessionCurrent(replacementSession)).toBe(true); expectDraft("Replacement account draft"); }
+    if (replacementSession) { expect(isSessionCurrent(replacementSession)).toBe(true); expectReplacementOwnBookings(); expectDraft("Replacement account draft"); }
     else expect(screen.getByText("Signed out document")).toBeInTheDocument();
   }, 30_000);
 });

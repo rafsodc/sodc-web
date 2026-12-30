@@ -44,7 +44,9 @@ accepted by the fake transport.
    invalidation: this panel has zero stale/retention time.
 3. Replace approval with an unrelated unsaved ticket editor. Its title,
    price, access group and enabled Save survive completion and an actual SPA
-   departure/revisit, without submission or a stale booking-approval success message.
+   departure/revisit, without submission or stale booking-approval feedback.
+   The existing success-text check remains after completion. Visible page
+   alerts must be absent there and again after the draft revisit.
 4. Sign out before completion.
 5. Replace the UID before completion. In both retirement cases the synthetic
    backend can commit once, but the real wrapper rejects the old response as
@@ -52,6 +54,9 @@ accepted by the fake transport.
    read/call counts, refresh activity, populated query data across the old and
    replacement clients, the SDK admin-bookings result and replacement draft.
    Undefined-data entries and query metadata are excluded.
+   The replacement account's own booking list and event-specific booking list
+   must have its exact UID and empty booking arrays before and after ACK; an
+   already-wrong baseline cannot pass just by remaining unchanged.
 
 ## Refresh and authority scope
 
@@ -80,6 +85,14 @@ observed through query quiescence, not a separately watched promise. All five
 cases then use twelve real 50 ms React `act` steps and one host turn before
 final assertions. This is a bounded late-effect observation, not a guarantee
 about arbitrary future callbacks or effects near the window's end.
+
+The three successful cases also capture helper-refresh/invalidation counts
+immediately before clicking Approve. At the held destination they observe
+twelve real 50 ms steps before ACK release and require both counts unchanged.
+Ordinary routed reads remain allowed. This specifically checks post-decision
+refresh/invalidation APIs, not an absence of every application read.
+
+## Original validation at `47396912`
 
 Node 24.22.0; dependencies installed from the offline cache with lifecycle
 scripts disabled. Test/control, lint and build execution use the repository
@@ -122,10 +135,50 @@ navigation data, the actual UNPAID label and a data-less observer-cache entry.
 An intermediate fake-timer helper was replaced with actual promise settlement
 and bounded real-timer steps. Later, 288 tests and lint passed but the build
 rejected an overly narrow inferred query-key parameter. An explicit `QueryKey`
-annotation fixed that test helper; all controls, related tests, lint and build
-were then rerun on final test bytes. Raw failed/setup records and the
-pre-annotation source remain retained; early intermediate source snapshots
+annotation fixed that test helper; all original controls, related tests, lint
+and build were then rerun on the original final test bytes. Raw failed/setup
+records and the pre-annotation source remain retained; early intermediate source snapshots
 were not retained. Existing Firebase build notices remain in the raw output.
 
 No application/runtime fix, live fixture or deployment occurred. #650 stays
 open with its global freshness criterion unchecked.
+
+## Review follow-up
+
+Independent review at `47396912` found no blocking finding and confirmed the
+original twelve controls. Three optional assertion gaps are now closed:
+
+- The replacement editor must show no visible page alert after ACK and after
+  SPA revisit, in addition to the existing stale-success-text assertion.
+- Replacement `GetMyBookings` and `GetMyBookingsForEvent` query data must have
+  the exact replacement UID and empty booking arrays before and after ACK.
+  Before/after snapshots cannot validate a fixture baseline that was already
+  leaking another account's booking.
+- Refresh/invalidation counts are captured before clicking Approve, then
+  checked at the held destination before ACK in all three successful cases.
+  The ordinary route reads are allowed. Each counter has a separate probe.
+
+All existing assertions and runtime code remain. Four paired controls compare
+the previous test with the revised test, using one fresh process per row and
+version:
+
+| Fault | Previous cases passing | Revised cases failing |
+| --- | ---: | ---: |
+| Stale error shown in the replacement editor after 100 ms | 1 | 1 |
+| Fixture returns original booker's data to replacement own-booking reads | 1 | 1 |
+| Full administration refresh starts before the approval callable | 3 | 3 |
+| Own-booking invalidation starts before the approval callable | 3 | 3 |
+
+All eight runs produce the expected result. Both delayed-error runs record
+exactly one scheduled/fired callback; their observer makes no teardown
+assertion. Revised failures are the new visible-alert, exact-own-data or
+pre-ACK refresh/invalidation count assertions, with no overall timeout,
+load/transform failure or cross-case leakage. Source bytes restore after each.
+
+Revised standalone cases pass 5/5; the same 13 related suites pass 288/288,
+and root lint and TypeScript/Vite build pass under the same warning wrapper
+and external-access denial. No validation rerun was needed. The original
+twelve-control figures above remain historical and were not rerun for this
+assertion-only follow-up. Full frontend coverage, Functions and real-browser
+acceptance remain outside local follow-up validation. No permission,
+verification, application, draft or session runtime changed; no deployment.
