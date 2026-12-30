@@ -141,3 +141,8 @@ suites, root lint and TypeScript/Vite build. Exact results and raw controls are
 retained in the separate follow-up archive. The original six controls above
 remain historical results rather than a claimed follow-up rerun. Full frontend
 coverage, Functions tests and real-browser acceptance were not rerun locally.
+
+A separate [whole user-group deletion regression](650-user-group-deletion-regression.md)
+exercises the group-level confirmation, list/access refresh and authoritative
+detail revisit. It leaves this membership-removal cohort and its historical
+qualifications unchanged.
