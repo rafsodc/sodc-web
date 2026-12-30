@@ -24,9 +24,11 @@ are synthetic. Unexpected operations and external I/O fail. Matching reply IDs
 are a fixture property, not an application acknowledgement-ID validation check.
 
 Unlike `UserGroupMemberships`, this handler deliberately refreshes group detail
-after acknowledgement even when the component has unmounted. It starts forced
-`GetUserGroupById` refresh and shared access invalidation in parallel. Tests
-await both actual paths. Group transport observations must be `[true, false]`
+after acknowledgement even when the component has unmounted. Source starts
+forced `GetUserGroupById` refresh and shared access invalidation with
+`Promise.all`. Tests await both actual paths, but do not hold the branches
+independently or prove parallel admission; serializing them also passes.
+Group transport observations must be `[true, false]`
 for membership before/after the write. The refreshed SDK and application group
 projection must have no explicit user and still contain the group/ACCESS link,
 without another cache-preferring transport read. This is an observed refresh of
@@ -52,13 +54,15 @@ proof of live server preservation.
 4. Retire to signed-out while the write is held.
 5. Replace the UID while the write is held. In both retirement cases the
    synthetic server commits once, but the mutation wrapper rejects with
-   `SessionChangedError` before either refresh path begins. No old follow-up
-   read, callable, invalidation or replay touches either client or SDK cache. Old
-   and replacement group/navigation/summary projections and the replacement
-   draft remain unchanged.
+   `SessionChangedError` before either refresh path begins. The replacement
+   session stays installed through twelve 50 ms real-timer `act` steps before
+   inspecting activity and state. During that observation, no old follow-up
+   read, callable, invalidation or replay touches either client or SDK cache.
+   Old and replacement group/navigation/summary projections and the
+   replacement draft remain unchanged.
 
-The event and dialog observations are bounded, not timing SLAs or guarantees
-about arbitrary future callbacks or changes near the window's end.
+The event, dialog and retirement observations are bounded, not timing SLAs or
+guarantees about arbitrary future callbacks or changes near the window's end.
 
 ## Authority and scope
 
@@ -88,8 +92,8 @@ No live browser, application, Google RPC, fixture or deployment is involved.
   administration/access/cache/session suites: **173/173**.
 - Root lint and TypeScript/Vite build pass. Full frontend coverage, Functions
   tests and real-browser acceptance were not rerun for this test-only change.
-- Six planted faults are caught, with runtime/test files restored and
-  hash-checked byte-exactly after each:
+- Original validation at `c6efcd1` caught six planted faults, with runtime/test
+  files restored and hash-checked byte-exactly after each:
 
 | Fault | Relevant failures |
 | --- | ---: |
@@ -113,3 +117,27 @@ already-exact name match. Initial reports, drivers and source are retained
 separately; the final baseline, all six controls, eleven suites, lint and build
 were rerun after the correction. Existing diagnostics and the Firebase
 mixed-import build notice remain raw, not relabelled as absent.
+
+## Retirement observation follow-up
+
+Review found that immediate assertions after the old mutation's rejection
+could miss later work. The added stepped observation above strengthens only
+these two `UserGroups` retirement cases. It does not retroactively expand the
+older #774/#775 cohorts or claim an application defect/runtime fix.
+
+Isolated controls insert a 100 ms callback into this handler's rejection path
+to re-read group detail, invalidate access or replay the removal. Each fault
+runs separately for signed-out and replacement-UID cases in a fresh child,
+selecting one case only. Identical teardown instrumentation drains the timer
+before cleanup and records one schedule, one callback and an actual read,
+access-refresh or second-write counter increase. A fired timer alone is not
+counted as a discriminating control.
+
+The original cases pass despite all six recorded effects; the revised cases
+fail their no-work assertions. Runtime/test bytes are restored after every
+control, and replay's extra held mutation is settled during cleanup. Follow-up
+validation passes **5/5** journey cases, **173/173** across the eleven related
+suites, root lint and TypeScript/Vite build. Exact results and raw controls are
+retained in the separate follow-up archive. The original six controls above
+remain historical results rather than a claimed follow-up rerun. Full frontend
+coverage, Functions tests and real-browser acceptance were not rerun locally.

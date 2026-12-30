@@ -433,6 +433,12 @@ describe("departed User Groups membership removal", () => {
       releaseRemoval!(); await pendingRemoval;
       await expect(mutation).rejects.toBeInstanceOf(SessionChangedError);
     });
+    // Keep the replacement session installed while delayed old callbacks could
+    // run. Flush React between steps and inspect all effects after the window.
+    // This bounded observation does not guarantee arbitrary future callbacks.
+    for (let tick = 0; tick < 12; tick += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    }
     expect(membershipExists).toBe(false);
     expect(invalidation.invalidateUserSectionAccess).not.toHaveBeenCalled();
     fences.forEach(spy => expect(spy).not.toHaveBeenCalled());
