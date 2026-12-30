@@ -7,6 +7,10 @@ the User Groups screen, rather than the membership-only operation in the
 existing runtime passes the five cases; no application defect, runtime fix or
 deployment is claimed.
 
+The following [departed booking-approval cohort](650-departed-booking-approval-regression.md)
+starts at merged #777. It is separate evidence for affected booking, attendee
+and administration views, without expanding the group-deletion cohort's scope.
+
 ## Operation and synthetic state
 
 `UserGroups.departedDeletion.test.tsx` renders the real expanded group row and
