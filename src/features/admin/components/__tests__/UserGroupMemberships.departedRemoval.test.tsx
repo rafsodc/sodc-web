@@ -339,6 +339,14 @@ describe("departed explicit group-membership removal", () => {
     await waitFor(() => expect(metadataObservations).toHaveLength(metadataBefore + 1));
     expect(metadataObservations.at(-1)).toEqual({ membership: false, allowed: true, administrator: true });
     await screen.findByRole("heading", { name: EVENT_TITLE, level: 2 });
+    // An allowed recheck must not be followed by a delayed local denial. Flush
+    // React between steps instead of batching the whole observation in one act.
+    // This bounded window does not guarantee arbitrary future callbacks.
+    for (let tick = 0; tick < 12; tick += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    }
+    expect(screen.getByRole("heading", { name: EVENT_TITLE, level: 2 })).toBeInTheDocument();
+    expect(metadataObservations).toHaveLength(metadataBefore + 1);
     expect(screen.getByLabelText("Current route")).toHaveTextContent(memberEventPath(SECTION_ID, EVENT_ID));
     expect(screen.queryByRole("heading", { name: "Section unavailable" })).not.toBeInTheDocument();
     expect(write).toHaveBeenCalledOnce();

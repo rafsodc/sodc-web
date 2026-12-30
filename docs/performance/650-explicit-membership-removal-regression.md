@@ -36,6 +36,10 @@ Five cases establish:
    Navigation loss must start one fresh authoritative metadata recheck after
    membership disappears. **Administrator viewing remains allowed.** Merely
    leaving an old event visible cannot satisfy the required new observation.
+   After the allowed result, twelve 50 ms real-timer `act` steps flush React;
+   the heading must still be present, with exactly one recheck and the same
+   route. This bounded check does not guarantee arbitrary later callbacks or
+   a denial starting near its end.
    The direct event revisit in case 1 also retains server-authorized viewing.
 3. Replacement with an unsaved Create Section editor before completion. The
    route, dialog, name, description and enabled Create action survive; the
@@ -55,6 +59,13 @@ transport settlement. The departed manager must not restart its selected-user
 `GetUserWithAccessGroups` read or show a local notice. That old selected-user
 cache is deliberately not claimed refreshed after departure; the checks above
 cover the shared current-user access/navigation projections instead.
+
+The independently primed section-link control reads a pre-write SDK snapshot;
+it does not independently prove post-write server-link preservation. The
+fixture models membership deletion only, and the mutation's sent operation and
+IDs are strictly asserted. Matching acknowledgement IDs are a fixture property,
+not an application validation check. Aggregate preference refresh is not
+observed here; the separate invalidation suite covers that dependency.
 
 ## Authority boundary
 
@@ -84,8 +95,8 @@ runtime defect; the unmodified runtime passes the five new cases.
 - Root lint and the TypeScript/Vite build pass through the warning-output
   wrapper. Full frontend coverage, Functions tests and real-browser acceptance
   were not rerun for this test-only change.
-- Six serial runtime faults are caught, with every file restored and
-  hash-checked byte-exactly afterward:
+- Initial validation at `772b5f8` caught six serial runtime faults, with every
+  file restored and hash-checked byte-exactly afterward:
 
 | Planted fault | Relevant failures |
 | --- | ---: |
@@ -103,3 +114,25 @@ found no blocking issue in the fixture, departure ordering or authority model.
 Existing MUI diagnostics and the Firebase mixed-import build notice remain in
 raw output; wrapper success does not claim their absence. No performance gain,
 live acceptance or new application defect is established.
+
+### Delayed administrator-denial follow-up
+
+Review found that the original open-event case could end immediately after an
+allowed recheck and miss a later wrongful local denial. The stepped observation
+above adds only test coverage; no runtime defect or fix is claimed.
+
+Isolated controls schedule denial after the navigation-loss recheck. The old
+case passes with 100 ms and 400 ms denials; the revised case catches a 0 ms
+denial during the initial post-recheck heading wait, and 100 ms and 400 ms
+denials at the new post-observation heading assertion. Each control
+selects only this case in a fresh process, preventing timers from earlier cases
+from reaching it. Identical teardown instrumentation drains the timer before
+cleanup and confirms the callback fired exactly once, without adding the
+missing preservation assertion to the old test body. Runtime and candidate
+test bytes are restored after every control. No overall test timeout or
+load/syntax error explains a caught control.
+
+The unchanged runtime still passes five cases. The follow-up repeats the eight
+related suites, lint and TypeScript/Vite build; exact results are recorded in
+its separate evidence archive. The original six-fault records above remain
+historical validation, not a claimed rerun of those controls at the follow-up.
