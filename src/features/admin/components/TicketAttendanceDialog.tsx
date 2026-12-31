@@ -1,11 +1,11 @@
 import TicketPreferencesFields from "../../guests/TicketPreferencesFields";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { guestCall } from "../../guests/api";
 import type { EventAttendeeTicketRow } from "../utils/bookingApprovalsAdmin";
 import type { TicketTypeRow } from "./sectionEventsManagerTypes";
 
-export default function TicketAttendanceDialog({ sectionId, eventId, row, action, ticketTypes, onClose, onSaved }: {
+export default function TicketAttendanceDialog({ sectionId, eventId, row, action, ticketTypes, onClose, onSaved, onRestoreFocus }: {
   sectionId: string;
   eventId: string;
   row: EventAttendeeTicketRow;
@@ -13,7 +13,18 @@ export default function TicketAttendanceDialog({ sectionId, eventId, row, action
   ticketTypes: TicketTypeRow[];
   onClose: () => void;
   onSaved: () => Promise<void>;
+  onRestoreFocus?: (root: HTMLDivElement | null) => void;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const restoreFocus = useRef(onRestoreFocus);
+  useEffect(() => {
+    const root = rootRef.current;
+    const restore = restoreFocus.current;
+    // Let the Modal release aria-hidden on the opener's ancestors first.
+    // Ownership, current view and replacement focus are rechecked by the
+    // parent at execution, rather than captured before this turn completes.
+    return () => { queueMicrotask(() => restore?.(root)); };
+  }, []);
   const [attendeeName, setAttendeeName] = useState(row.attendeeName);
   const [dietaryNote, setDietaryNote] = useState(row.dietaryNote ?? "");
   const [ticketTypeId, setTicketTypeId] = useState(row.ticketTypeId ?? "");
@@ -42,7 +53,9 @@ export default function TicketAttendanceDialog({ sectionId, eventId, row, action
       setBusy(false);
     }
   }
-  return <Dialog open onClose={() => !busy && onClose()} fullWidth maxWidth="sm">
+  // MUI captures its automatic restoration target when opening. The parent
+  // restores focus only while this request still owns its original task.
+  return <Dialog ref={rootRef} open disableRestoreFocus onClose={() => !busy && onClose()} fullWidth maxWidth="sm">
     <DialogTitle>{action === "delete" ? "Delete ticket?" : action === "restore" ? "Restore ticket" : "Edit ticket"}</DialogTitle>
     <DialogContent>
       <Stack spacing={2} sx={{ pt: 1 }}>

@@ -299,6 +299,14 @@ function formSnapshot(form: object) {
   return JSON.stringify(fields);
 }
 
+interface TicketEditRequest {
+  requestId: number;
+  row: EventAttendeeTicketRow;
+  action: "edit" | "delete" | "restore";
+  opener: HTMLElement | null;
+  isCurrent: () => boolean;
+}
+
 type DeleteTarget =
   | { kind: "event"; item: EventRow }
   | { kind: "ticketType"; item: Pick<TicketTypeRow, "id" | "title"> };
@@ -349,10 +357,40 @@ export default function SectionEventsManager({
     retry: () => Promise<unknown>;
   } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [ticketEdit, setTicketEdit] = useState<{
-    row: EventAttendeeTicketRow;
-    action: "edit" | "delete" | "restore";
-  } | null>(null);
+  const [ticketEdit, setTicketEdit] = useState<TicketEditRequest | null>(null);
+  const ticketEditOwner = useRef<TicketEditRequest | null>(null);
+  const ticketEditSequence = useRef(0);
+  const openTicketEdit = (row: EventAttendeeTicketRow, action: TicketEditRequest["action"]) => {
+    const request = {
+      requestId: ++ticketEditSequence.current,
+      row,
+      action,
+      opener: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      isCurrent: isCurrentView,
+    };
+    ticketEditOwner.current = request;
+    setTicketEdit(request);
+  };
+  const retireTicketEdit = (request: TicketEditRequest) => {
+    if (!isCurrentEvent() || ticketEditOwner.current !== request) return false;
+    ticketEditOwner.current = null;
+    setTicketEdit(current => current === request ? null : current);
+    return true;
+  };
+  const restoreTicketEditFocus = (request: TicketEditRequest, root: HTMLDivElement | null) => {
+    const opener = request.opener;
+    if (ticketEditSequence.current !== request.requestId || ticketEditOwner.current !== null ||
+      !request.isCurrent() || !opener?.isConnected || opener.matches(":disabled")) return;
+    const doc = opener.ownerDocument;
+    const active = doc.activeElement;
+    if (active !== doc.body && active !== doc.documentElement && (!active || !root?.contains(active))) return;
+    for (let element: HTMLElement | null = opener; element; element = element.parentElement) {
+      const style = doc.defaultView?.getComputedStyle(element);
+      if (element.hidden || element.hasAttribute("inert") || element.getAttribute("aria-hidden") === "true" ||
+        style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return;
+    }
+    opener.focus({ preventScroll: true });
+  };
   const [addingUserTicket, setAddingUserTicket] = useState(false);
   const {
     data: eventsData,
@@ -1636,7 +1674,7 @@ export default function SectionEventsManager({
   );
   const restoreTicket = (row: EventAttendeeTicketRow) => {
     setAddingUserTicket(false);
-    setTicketEdit({ row, action: "restore" });
+    openTicketEdit(row, "restore");
   };
   const bookingPaymentAdjustments: BookingPaymentAdjustmentAdminRow[] =
     paymentAdjustmentsData?.event?.bookings ?? [];
@@ -1914,7 +1952,7 @@ export default function SectionEventsManager({
           ticketOrdersById={ticketOrdersById}
           attendeeTickets={attendeeTickets}
           removedTickets={removedTickets}
-          onManageTicket={(row, action) => setTicketEdit({ row, action })}
+          onManageTicket={openTicketEdit}
           onAddUserTicket={() => setAddingUserTicket(true)}
           attendeeGuestsUnavailable={
             guestReport.isPending || guestReport.isError
@@ -1958,19 +1996,22 @@ export default function SectionEventsManager({
         )}
         {ticketEdit && (
           <TicketAttendanceDialog
-            key={ticketEdit.row.key}
+            key={ticketEdit.requestId}
             sectionId={sectionId}
             eventId={ticketTypesEventId}
             row={ticketEdit.row}
             action={ticketEdit.action}
             ticketTypes={ticketTypes}
-            onClose={() => setTicketEdit(null)}
+            onClose={() => { retireTicketEdit(ticketEdit); }}
+            onRestoreFocus={root => restoreTicketEditFocus(ticketEdit, root)}
             onSaved={async () => {
-              if (!isCurrentView()) {
+              // The callable has confirmed this request. Retire only its own
+              // dialog before refresh; a new editor must keep its form/focus.
+              const owned = retireTicketEdit(ticketEdit);
+              if (!owned || !isCurrentView()) {
                 await refreshEventAdministration();
                 return;
               }
-              setTicketEdit(null);
               await refreshSavedChange(
                 ticketEdit.action === "delete"
                   ? "Ticket deleted. Transactions unchanged."

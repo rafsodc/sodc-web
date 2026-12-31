@@ -6,6 +6,10 @@ This offline cohort starts at merged #777,
 application runtime is unchanged. No deployment, live decision or performance
 gain is claimed.
 
+The following [departed attendee-ticket removal cohort](650-departed-attendance-removal-regression.md)
+starts at merged #778 and covers the separate managed-attendance callback.
+It does not expand this booking-approval cohort's historical evidence.
+
 ## Real path and synthetic boundary
 
 `BookingApproval.departedFreshness.test.tsx` retains the real routed
