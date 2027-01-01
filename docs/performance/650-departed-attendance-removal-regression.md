@@ -22,8 +22,10 @@ No timer or second write is needed.
 | Edit | Keep the attendee in the list, counts and exports. Omit the optional ticket ID on the display row so both the table and compact cards withhold Edit and Delete. |
 
 A failed booking read leaves these protections in place. **Retry refresh**
-reads again. Edited values in the list and CSV can remain out of date until
-the read succeeds. An unrelated ticket stays usable. A rejected write keeps
+reads again. Until a read succeeds, edited values can remain out of date in
+the list and CSV. After Restore, the old entry disappears from Removed
+immediately, but the attendee can still be missing from Attendees and the
+full CSV export. An unrelated ticket stays usable. A rejected write keeps
 the draft available for correction.
 
 The record belongs to the mounted event and session. It survives changing
@@ -94,6 +96,14 @@ refresh. Failed-read cases check the stale cache, blocked actions and a
 read-only retry. The accordion fixtures check the submitted version and
 advance it on successful edits. The picker test deliberately retains an
 old removed row and reselects the member after Restore.
+
+One synthetic case commits two edits to the same ticket in order, advancing
+the attendance version from 4 to 5 to 6. A read publishes version 5 while
+the first reply is held. The test dispatches a click on the hidden Edit
+button to replace the editor behind a blocking dialog. It delivers the
+second reply first and fails the booking read after each reply. Neither
+reply may expose Edit or Delete on cached version 5. A read-only retry
+makes version 6 actionable without another write.
 
 Additional cases replace the pending editor with an unsaved ticket-type
 draft or retire the session before the reply. They check draft fields,

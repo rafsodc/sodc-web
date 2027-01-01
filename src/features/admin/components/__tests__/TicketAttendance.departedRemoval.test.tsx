@@ -763,6 +763,82 @@ async function withHeldList<T>(action: AttendanceChange, observe: () => Promise<
   return result;
 }
 
+it("keeps the newer edit protected when two replies arrive in reverse order and both refreshes fail", async () => {
+  const { user, dialog } = await openChange("edit");
+  const finalName = "Latest attendee name";
+  const place = booking.lines.find(line => line.id === TARGET_LINE_ID)!.bookingPlace;
+  let releaseFirst!: () => void;
+  const firstReply = new Promise<void>(resolve => { releaseFirst = resolve; });
+
+  // Commit in version order. Delay only delivery of the first success.
+  async function edit(editor: HTMLElement, version: number, name: string, reply?: Promise<void>) {
+    const request = {
+      eventId: EVENT_ID, id: TARGET_LINE_ID, version, action: "edit",
+      attendeeName: name, dietaryNote: NEW_NOTE, ticketTypeId: TYPE_ID,
+    };
+    fireEvent.change(within(editor).getByLabelText("Attendee name"), { target: { value: name } });
+    fireEvent.change(within(editor).getByLabelText("Dietary requirements"), { target: { value: NEW_NOTE } });
+    callable.mockImplementationOnce(async (operation, args) => {
+      expect([operation, args]).toEqual(["manageTicketAttendance", request]);
+      expect(place.attendanceVersion).toBe(version);
+      place.attendanceName = name;
+      place.attendanceDietaryNote = NEW_NOTE;
+      place.attendanceVersion += 1;
+      await reply;
+      return { data: { success: true } };
+    });
+    await user.click(within(editor).getByRole("button", { name: "Save" }));
+    expect(attendanceCalls().at(-1)).toEqual(["manageTicketAttendance", request]);
+    expect(place.attendanceVersion).toBe(version + 1);
+  }
+
+  try {
+    await edit(dialog, ATTENDANCE_VERSION, NEW_NAME, firstReply);
+    await act(async () => {
+      await authoritativeDataConnect.refreshDataConnectQuery(queryClient, listEventBookingsForAdminRef(context.dc, { eventId: EVENT_ID }));
+    });
+    const intermediate = copy(booking);
+    expect(cachedRemoval(adminKey())?.event?.bookings[0]).toEqual(intermediate);
+    // Force owner replacement through the hidden opener. A user cannot
+    // normally click through the first editor's blocking dialog.
+    fireEvent.click(await screen.findByLabelText(`Edit ticket for ${NEW_NAME}`));
+    const replacement = await screen.findByRole("dialog", { name: "Edit ticket" });
+    expect(within(replacement).getByLabelText("Attendee name")).toHaveValue(NEW_NAME);
+    const before = adminReadCount();
+    failBookingRefresh = true;
+    await edit(replacement, ATTENDANCE_VERSION + 1, finalName);
+
+    async function expectProtected(failures: number) {
+      await waitFor(() => expect(queryClient.getQueryState(adminKey())?.errorUpdateCount).toBe(failures));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(adminReadCount()).toBe(before + failures);
+      expect(cachedRemoval(adminKey())?.event?.bookings[0]).toEqual(intermediate);
+      expect(screen.getByText("Showing 2 of 2 attendees")).toBeInTheDocument();
+      expect(screen.queryByLabelText(`Edit ticket for ${NEW_NAME}`)).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(`Delete ticket for ${NEW_NAME}`)).not.toBeInTheDocument();
+      expect(screen.getByLabelText(`Edit ticket for ${RETAINED_NAME}`)).toBeEnabled();
+      expect(screen.getByRole("heading", { name: "Tickets & attendees" })).toHaveFocus();
+    }
+    await screen.findByRole("button", { name: "Retry refresh" });
+    await expectProtected(1);
+    await act(async () => { releaseFirst(); await firstReply; });
+    await expectProtected(2);
+
+    failBookingRefresh = false;
+    await user.click(screen.getByRole("button", { name: "Retry refresh" }));
+    expect(await screen.findByLabelText(`Edit ticket for ${finalName}`)).toBeEnabled();
+    expect(screen.getByLabelText(`Delete ticket for ${finalName}`)).toBeEnabled();
+    expect(adminReadCount()).toBe(before + 3);
+    expect(cachedRemoval(adminKey())?.event?.bookings[0]).toEqual(booking);
+    expect(attendanceCalls()).toHaveLength(2);
+    expect(booking.lines[1]).toEqual(originalBooking.lines[1]);
+    expect(place.paymentAllocations).toEqual(originalBooking.lines[0].bookingPlace.paymentAllocations);
+    expect(historicalOrders).toEqual(originalHistoricalOrders);
+  } finally {
+    releaseFirst();
+  }
+}, 30_000);
+
 describe.each(["restore", "edit"] as const)("%s during attendee-list refresh", action => {
   // A modal can hide the underlying task from role queries. Wait for the
   // rendered list as well as the cache before inspecting the final dialog.
