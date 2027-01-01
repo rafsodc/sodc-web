@@ -53,9 +53,9 @@ export default function TicketAttendanceDialog({ sectionId, eventId, row, action
       setBusy(false);
     }
   }
-  // MUI captures its automatic restoration target when opening. The parent
-  // restores focus only while this request still owns its original task.
-  return <Dialog ref={rootRef} open disableRestoreFocus onClose={() => !busy && onClose()} fullWidth maxWidth="sm">
+  // The admin caller supplies task-aware restoration. Other callers retain
+  // MUI's normal return to the control that opened the dialog.
+  return <Dialog ref={rootRef} open disableRestoreFocus={Boolean(onRestoreFocus)} onClose={() => !busy && onClose()} fullWidth maxWidth="sm">
     <DialogTitle>{action === "delete" ? "Delete ticket?" : action === "restore" ? "Restore ticket" : "Edit ticket"}</DialogTitle>
     <DialogContent>
       <Stack spacing={2} sx={{ pt: 1 }}>

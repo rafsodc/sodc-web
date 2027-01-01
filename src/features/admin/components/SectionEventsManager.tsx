@@ -360,12 +360,12 @@ export default function SectionEventsManager({
   const [ticketEdit, setTicketEdit] = useState<TicketEditRequest | null>(null);
   const ticketEditOwner = useRef<TicketEditRequest | null>(null);
   const ticketEditSequence = useRef(0);
-  const openTicketEdit = (row: EventAttendeeTicketRow, action: TicketEditRequest["action"]) => {
+  const openTicketEdit = (row: EventAttendeeTicketRow, action: TicketEditRequest["action"], returnTo?: HTMLElement | null) => {
     const request = {
       requestId: ++ticketEditSequence.current,
       row,
       action,
-      opener: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      opener: returnTo ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null),
       isCurrent: isCurrentView,
     };
     ticketEditOwner.current = request;
@@ -392,6 +392,7 @@ export default function SectionEventsManager({
     opener.focus({ preventScroll: true });
   };
   const [addingUserTicket, setAddingUserTicket] = useState(false);
+  const addUserOpener = useRef<HTMLElement | null>(null);
   const {
     data: eventsData,
     isLoading: loadingEvents,
@@ -1674,7 +1675,7 @@ export default function SectionEventsManager({
   );
   const restoreTicket = (row: EventAttendeeTicketRow) => {
     setAddingUserTicket(false);
-    openTicketEdit(row, "restore");
+    openTicketEdit(row, "restore", addingUserTicket ? addUserOpener.current : undefined);
   };
   const bookingPaymentAdjustments: BookingPaymentAdjustmentAdminRow[] =
     paymentAdjustmentsData?.event?.bookings ?? [];
@@ -1952,8 +1953,11 @@ export default function SectionEventsManager({
           ticketOrdersById={ticketOrdersById}
           attendeeTickets={attendeeTickets}
           removedTickets={removedTickets}
-          onManageTicket={openTicketEdit}
-          onAddUserTicket={() => setAddingUserTicket(true)}
+          onManageTicket={(row, action) => openTicketEdit(row, action)}
+          onAddUserTicket={() => {
+            addUserOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            setAddingUserTicket(true);
+          }}
           attendeeGuestsUnavailable={
             guestReport.isPending || guestReport.isError
           }

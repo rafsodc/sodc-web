@@ -21,12 +21,14 @@ replacement refreshes the captured data without posting success feedback into
 that replacement editor.
 Refresh failure cannot revive the retired confirmation.
 
-MUI's automatic focus restoration is replaced for this dialog with restoration
+The admin caller replaces MUI's automatic focus restoration with restoration
 to its original opener only when the original task/session is current, no
 replacement attendance dialog owns the surface, the opener remains visible
-and enabled, and another element has not taken focus. The replacement form
-retains final focus in the DOM check. Ordinary current-task Cancel restores
-its opener.
+and enabled, and another element has not taken focus. The organiser caller,
+`MemberTicketsManager`, supplies no replacement callback and retains MUI's
+normal restoration. The admin Add-ticket picker remembers its original Add
+ticket button so that cancelling the subsequent Restore dialog can return to
+that still-connected control instead of the removed picker button.
 
 The callable, its payload, session fence, permission checks, invalidation
 targets and transaction behavior are unchanged. No deletion is replayed.
@@ -77,7 +79,13 @@ dietary or financial details.
   confirmation or enabled Delete control may reappear.
 - Replace the pending dialog with an attendance editor for the same or the
   other row. Its DOM identity, unsaved name/note and enabled Save survive the
-  old ACK. This deliberately dispatches the real parent selection handler
+  old ACK. A capture-phase focus-event listener is armed before replacement;
+  observed targets must remain inside the new modal's presentation root
+  (including its focus sentinels) through opening and acknowledgement. This
+  detects transient focus leaving even if the focus trap later repairs final
+  focus. It does not observe browser paint or operating-system focus. The
+  listener is removed before deliberate Cancel. This deliberately dispatches
+  the real parent selection handler
   through a hidden page button: it tests ownership replacement, not a claim
   that a person can click through MUI's blocking modal. The newer draft is
   cancelled without submitting it.
@@ -90,6 +98,12 @@ dietary or financial details.
   forbidden.
 - Cancel an ordinary current-task confirmation without writing, and retain
   its original opener's focus.
+
+Three additional caller tests cover organiser Edit/Delete Cancel and the admin
+Add ticket → select user → Restore → Cancel path. They use real dialog/caller
+components with their existing mocked API/query-hook fixtures; they do not
+inherit the main cohort's real callable/session wrapper or installed SDK/cache
+coverage. Each asserts the original opener's focus and no mutation.
 
 Successful cases compare refresh/invalidation counts captured before clicking
 Delete at the held destination before ACK. Ordinary route reads remain allowed.
@@ -105,9 +119,10 @@ established.
 Validation uses Node 24.22.0 and the repository warning wrapper, with external
 networking and credential-directory access denied. Dependencies are installed
 offline with lifecycle scripts disabled. Git/GitHub coordination is separate
-from this execution boundary. The final eighteen related suites pass **335/335**,
+from this execution boundary. At reviewed head `25c0996`, eighteen related suites
+passed **335/335**,
 including the ten focused cases and the existing Add-user/restore-picker suite.
-Root lint and TypeScript/Vite build pass. Full frontend coverage passes
+Root lint and TypeScript/Vite build passed. Full frontend coverage passed
 **178 files / 2,042 tests**, with configured thresholds met. Raw coverage and
 fault-control results are retained with the PR evidence. Functions and
 real-browser acceptance are outside this frontend-only local validation.
@@ -119,16 +134,43 @@ ref-capture correction and the alternate restore-picker owner conversion also
 precede the final suites/build. Both serial control cohorts are retained; the
 final cohort runs after that restore-entry correction.
 
-The five targeted ownership cases fail against both old runtime files, at the
+At that head, five targeted ownership cases failed against both old runtime files, at the
 intended missing-dialog, retained-dialog or enabled-control assertions. Of seven
 new serial fault controls, six are caught: skipped retirement, unconditional
 replacement closure, reuse of the row key, retirement after refresh, old success
 feedback in a newer editor, and missing ordinary Cancel focus restoration. Each
 mutation is restored byte-exactly, without an overall timeout or load error.
-Re-enabling MUI's automatic restore alone survives the replacement-modal focus
-case. That case observes final focus; a replacement FocusTrap can repair a
-transient move. The survivor does not prove that the explicit restore guard is
-redundant, nor does the test prove continuous focus or real-browser behavior.
+At `25c0996`, re-enabling MUI's automatic restore alone survived the unrelated
+ticket-type draft case because the original Delete opener had already left
+the page. The earlier explanation that a focus trap might repair a transient
+move in that case was speculative; no move was observed there. The same-URL
+replacement case keeps the old opener connected and is the discriminating
+boundary for transient focus. Historical controls and their results remain
+unchanged in the original archive.
+
+## Focus review follow-up
+
+Independent review found two regressions in `25c0996`: disabling MUI restoration
+for the organiser caller that supplies no replacement, and capturing a picker
+Restore button that disappears rather than the original Add ticket button.
+The conditional default and explicit return target correct those paths. The
+owner-retirement, session, refresh and transaction code remains unchanged by
+this follow-up. New caller checks distinguish both regressions, and the
+same-URL capture-phase assertions strengthen the previously final-focus-only
+tests. Follow-up validation and controls are retained separately from the
+original sealed evidence; simulated DOM focus is not live browser acceptance.
+
+The follow-up passes **18 related files / 338 tests**, root lint and the
+TypeScript/Vite build, and full frontend coverage **178 files / 2,045 tests**
+with thresholds met. The three new caller cases fail on `25c0996` at focus
+assertions and pass on the pre-PR runtime. Four focused faults are caught:
+disabling the organiser default, losing the picker return target, enabling
+automatic admin restoration, and removing the combined focus guards. For the
+last two faults, the previous same-URL cases pass while both revised cases
+fail at the capture-phase focus assertion. There are no overall timeout,
+loading or unhandled-rejection catches; all mutations restore exact bytes.
+This does not isolate every individual focus guard. Picker Cancel tests final
+return focus, not transient focus during the picker-to-Restore handoff.
 
 The earlier local test/doc cohort and its failing diagnostic remain unchanged
 in `650-departed-attendance-removal-20261230-7f693c61` (105 payloads; manifest

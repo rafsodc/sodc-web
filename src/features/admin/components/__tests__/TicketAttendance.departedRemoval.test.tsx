@@ -486,28 +486,57 @@ describe("ticket attendance removal completing after leaving administration", ()
 
   it.each([MEMBER_NAME, RETAINED_NAME])("keeps a newer same-URL attendance editor for %s when the older removal completes", async name => {
     await warmViews(); await startRemoval();
+    const oldOpener = screen.getByLabelText(`Delete ticket for ${MEMBER_NAME}`);
     // This deliberately dispatches the real parent selection handler through
     // its hidden page button. It tests asynchronous owner replacement, not a
     // claim that a user can click through MUI's blocking confirmation.
-    fireEvent.click(screen.getByLabelText(`Edit ticket for ${name}`));
-    const replacement = await screen.findByRole("dialog", { name: "Edit ticket" });
-    const nameInput = within(replacement).getByLabelText("Attendee name");
-    const noteInput = within(replacement).getByLabelText("Dietary requirements");
-    fireEvent.change(nameInput, { target: { value: "Current attendance owner draft" } });
-    fireEvent.change(noteInput, { target: { value: "Current unsaved dietary note" } });
-    expect(within(replacement).getByRole("button", { name: "Save" })).toBeEnabled();
-    await settleRemoval();
-    expect(screen.getByRole("dialog", { name: "Edit ticket" })).toBe(replacement);
-    expect(nameInput).toHaveValue("Current attendance owner draft");
-    expect(noteInput).toHaveValue("Current unsaved dietary note");
-    expect(within(replacement).getByRole("button", { name: "Save" })).toBeEnabled();
-    expect(screen.queryByText("Delete ticket?", { exact: true })).not.toBeInTheDocument();
-    expect(screen.queryByText("Ticket deleted. Transactions unchanged.", { exact: true })).not.toBeInTheDocument();
-    const alerts = screen.queryAllByRole("alert", { hidden: true });
-    expect(alerts).toHaveLength(1);
-    expect(alerts[0]).toHaveTextContent(/^Transactions stay unchanged\. Handle any payment or refund adjustment manually\.$/);
-    expect(alerts[0].closest('[role="dialog"]')).toBe(replacement);
-    expectHistoryUnchanged();
+    // Arm before selection: the old dialog unmounts during this click, and a
+    // focus trap may repair an escaped focus before a final-focus assertion.
+    // These are captured DOM focus events, not paint or OS-focus observations.
+    const focusTargets: HTMLElement[] = [];
+    const recordFocus = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement) focusTargets.push(event.target);
+    };
+    document.addEventListener("focusin", recordFocus, true);
+    let replacement: HTMLElement;
+    try {
+      fireEvent.click(screen.getByLabelText(`Edit ticket for ${name}`));
+      replacement = await screen.findByRole("dialog", { name: "Edit ticket" });
+      // Include the replacement's FocusTrap sentinels, which belong to its
+      // modal surface even though they sit outside the role=dialog paper.
+      const replacementRoot = replacement.closest('[role="presentation"]') ?? replacement;
+      expect(oldOpener.isConnected).toBe(true);
+      const expectFocusStayedInReplacement = () => {
+        const escaped = focusTargets.filter(target => !replacementRoot.contains(target));
+        expect(escaped.map(target => target.getAttribute("aria-label") ?? target.tagName),
+          "Focus must not leave the replacement attendance dialog, even briefly").toEqual([]);
+      };
+      const nameInput = within(replacement).getByLabelText("Attendee name");
+      const noteInput = within(replacement).getByLabelText("Dietary requirements");
+      await userEvent.setup().click(nameInput);
+      expect(nameInput).toHaveFocus();
+      expect(focusTargets).toContain(nameInput);
+      fireEvent.change(nameInput, { target: { value: "Current attendance owner draft" } });
+      fireEvent.change(noteInput, { target: { value: "Current unsaved dietary note" } });
+      expect(within(replacement).getByRole("button", { name: "Save" })).toBeEnabled();
+      expectFocusStayedInReplacement();
+      await settleRemoval();
+      expect(screen.getByRole("dialog", { name: "Edit ticket" })).toBe(replacement);
+      expect(nameInput).toHaveValue("Current attendance owner draft");
+      expect(noteInput).toHaveValue("Current unsaved dietary note");
+      expect(nameInput).toHaveFocus();
+      expectFocusStayedInReplacement();
+      expect(within(replacement).getByRole("button", { name: "Save" })).toBeEnabled();
+      expect(screen.queryByText("Delete ticket?", { exact: true })).not.toBeInTheDocument();
+      expect(screen.queryByText("Ticket deleted. Transactions unchanged.", { exact: true })).not.toBeInTheDocument();
+      const alerts = screen.queryAllByRole("alert", { hidden: true });
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toHaveTextContent(/^Transactions stay unchanged\. Handle any payment or refund adjustment manually\.$/);
+      expect(alerts[0].closest('[role="dialog"]')).toBe(replacement);
+      expectHistoryUnchanged();
+    } finally {
+      document.removeEventListener("focusin", recordFocus, true);
+    }
     await userEvent.setup().click(within(replacement).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument());
     expect(removalCalls()).toHaveLength(1);

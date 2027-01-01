@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "../../../../test-utils";
+import { fireEvent, render, screen, waitFor, within } from "../../../../test-utils";
+import userEvent from "@testing-library/user-event";
 import AddUserTicketDialog, { type ManagedBookingContext } from "../AddUserTicketDialog";
 import MemberTicketsManager from "../../../guests/MemberTicketsManager";
 import { guestCall } from "../../../guests/api";
@@ -51,6 +52,26 @@ beforeEach(() => {
 });
 
 describe("adding tickets for a user", () => {
+  it.each(["Edit", "Delete"] as const)("returns organiser %s cancellation to the original ticket control without writing", async action => {
+    const booking = removedBooking();
+    booking.lines[0].bookingPlace.attendanceRemoved = false;
+    vi.mocked(guestCall).mockImplementation(async name => {
+      if (name !== "getManagedEventTickets") throw new Error(`Unexpected organiser cancellation call: ${name}`);
+      return { bookings: [booking], orders: [], seatingUsers: [], ticketTypes: context.ticketTypes } as never;
+    });
+    render(<MemberTicketsManager eventId="event" sectionId="section" />);
+    const user = userEvent.setup();
+    const opener = await screen.findByRole("button", { name: `${action} ticket for Selected Member` });
+    await user.click(opener);
+    const dialog = await screen.findByRole("dialog", { name: action === "Delete" ? "Delete ticket?" : "Edit ticket" });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument());
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(guestCall).toHaveBeenCalledExactlyOnceWith("getManagedEventTickets", { eventId: "event" });
+    expect(submitEventBooking).not.toHaveBeenCalled();
+    expect(booking.lines[0].bookingPlace.attendanceRemoved).toBe(false);
+  });
+
   it("offers restoration instead of requiring a guest when the user's member ticket was removed", async () => {
     mockContext({ ...context, booking: { id: "booking", revisionNumber: 1, approvalStatus: "APPROVED",
       lines: [{ ticketTypeId: "member-ticket", sortOrder: 0 }], accommodationRequested: false, accommodationNote: null, sitNextToUserIds: [] } });
