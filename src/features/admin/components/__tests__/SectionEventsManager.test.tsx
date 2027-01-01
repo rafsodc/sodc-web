@@ -8,6 +8,7 @@ import { guestCall } from "../../../guests/api";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, fireEvent, render as baseRender, screen, waitFor, within } from "../../../../test-utils";
 import SectionEventsManager from "../SectionEventsManager";
+import type { EventBookingAdminRow } from "../sectionEventsManagerTypes";
 import * as reactGenerated from "../../../../shared/query/authoritativeHooks";
 import * as generated from "@dataconnect/generated";
 import * as firebaseDataConnect from "firebase/data-connect";
@@ -222,6 +223,54 @@ describe("SectionEventsManager", () => {
     await user.click(screen.getByRole("button", { name: /^add ticket$/i }));
     expect(screen.getByRole("dialog", { name: "Add ticket for a user" })).toBeInTheDocument();
   });
+
+  it("returns a cancelled picker restore to the original Add ticket control without writing", async () => {
+    const user = userEvent.setup();
+    const booker = { id: "restore-member", firstName: "Synthetic", lastName: "Member", email: "synthetic@example.invalid", membershipStatus: generated.MembershipStatus.REGULAR, rank: null };
+    const ticketType = { id: "restore-ticket", title: "Synthetic dinner", description: null, audience: generated.TicketAudience.MEMBER,
+      price: 25, sortOrder: 0, includesDinner: true, includesSymposium: false,
+      userGroup: { id: "restore-group", name: "Synthetic members", membershipStatuses: [generated.MembershipStatus.REGULAR] } };
+    const event = { id: "ev-1", title: "Synthetic restore event", section: { id: sectionId },
+      startDateTime: "2030-03-01T18:00:00Z", endDateTime: "2030-03-01T22:00:00Z",
+      bookingStartDateTime: "2030-02-01T00:00:00Z", bookingEndDateTime: "2030-02-28T23:59:59Z",
+      maxGuestsWithoutModeratorApproval: 0, ticketTypes: [ticketType] };
+    const booking: EventBookingAdminRow = { id: "restore-booking", status: generated.BookingStatus.CONFIRMED,
+      approvalStatus: generated.BookingApprovalStatus.APPROVED, revisionGroupId: "restore-booking", revisionNumber: 1, supersededAt: null,
+      createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", createdBy: booker.id, updatedBy: booker.id,
+      booker, accommodationRequested: false, accommodationNote: null, sitNextToUserIds: [],
+      lines: [{ id: "restore-line", sortOrder: 0, guestDisplayName: null, dietaryNote: null,
+        ticketType: { id: ticketType.id, title: ticketType.title, audience: ticketType.audience, price: ticketType.price, includesDinner: true, includesSymposium: false },
+        bookingPlace: { id: "restore-place", attendanceRemoved: true, attendanceVersion: 2, paymentAllocations: [] } }] };
+    mockGetEventsForSection({ data: { section: { id: sectionId, events: [event] } }, isLoading: false, isError: false });
+    mockGetEventById({ data: { event }, isLoading: false, isError: false });
+    mockEventBookings({ data: { event: { id: event.id, bookings: [booking], bookingTicketOrders: [] } }, isLoading: false, isError: false });
+    vi.mocked(guestCall).mockImplementation(async name => {
+      if (name === "getOrganiserGuestList") return { event, guests: [], ticketTypes: [] } as never;
+      if (name === "searchSectionMembers") return { members: [booker], hasMore: false } as never;
+      if (name === "getManagedBookingContext") return { user: booker, ticketTypes: [ticketType], booking: {
+        id: booking.id, revisionNumber: 1, approvalStatus: "APPROVED", lines: [{ ticketTypeId: ticketType.id, sortOrder: 0 }],
+        accommodationRequested: false, accommodationNote: null, sitNextToUserIds: [],
+      } } as never;
+      throw new Error(`Unexpected picker cancellation call: ${name}`);
+    });
+    render(<SectionEventsManager sectionId={sectionId} sectionName={sectionName} initialEventId={event.id} onBack={onBack} />);
+    await user.click(screen.getByRole("button", { name: /^current attendee tickets$/i }));
+    const opener = screen.getByRole("button", { name: /^add ticket$/i });
+    await user.click(opener);
+    const picker = await screen.findByRole("dialog", { name: "Add ticket for a user" });
+    await user.type(within(picker).getByLabelText("Booking user"), "Synthetic");
+    await user.click(await screen.findByRole("option", { name: "Synthetic Member — synthetic@example.invalid" }));
+    await user.click(await within(picker).findByRole("button", { name: "Restore ticket" }));
+    const restore = await screen.findByRole("dialog", { name: "Restore ticket" });
+    expect(screen.queryByRole("dialog", { name: "Add ticket for a user", hidden: true })).not.toBeInTheDocument();
+    await user.click(within(restore).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument());
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(guestCall).toHaveBeenCalledWith("getManagedBookingContext", { eventId: event.id, bookerId: booker.id });
+    expect(vi.mocked(guestCall).mock.calls.map(([name]) => name)).not.toContain("manageTicketAttendance");
+    expect(firebaseDataConnect.executeMutation).not.toHaveBeenCalled();
+    expect(booking.lines[0].bookingPlace.attendanceRemoved).toBe(true);
+  }, 10_000);
 
   it("creates an organiser/club guest type through the existing three-category editor", async () => {
     const user = userEvent.setup();
