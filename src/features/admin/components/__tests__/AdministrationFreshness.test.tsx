@@ -1698,8 +1698,11 @@ describe("rendered administration freshness with the installed SDK cache", () =>
     });
     vi.mocked(guestCall).mockImplementation(async (name, request) => {
       if (name === "manageTicketAttendance") {
-        bookings[0].lines[0].bookingPlace!.attendanceName = String((request as Record<string, unknown>).attendeeName);
-        bookings[0].lines[0].bookingPlace!.attendanceDietaryNote = String((request as Record<string, unknown>).dietaryNote);
+        const place = bookings[0].lines[0].bookingPlace!;
+        expect(request).toMatchObject({ action: "edit", version: place.attendanceVersion });
+        place.attendanceName = String(request.attendeeName);
+        place.attendanceDietaryNote = String(request.dietaryNote);
+        place.attendanceVersion += 1;
       }
       return { event: {}, guests: [], ticketTypes: [] } as never;
     });
@@ -1716,6 +1719,7 @@ describe("rendered administration freshness with the installed SDK cache", () =>
     expect(await screen.findByText("Edited Attendee")).toBeInTheDocument();
     expect(screen.getByText("After dietary")).toBeInTheDocument();
     await waitForDialogToClose();
+    expect(screen.getByRole("button", { name: "Edit ticket for Edited Attendee" })).toBeEnabled();
     expect(vi.mocked(guestCall).mock.calls.filter(([name]) => name === "manageTicketAttendance")).toHaveLength(1);
     rendered.rerender(<QueryClientProvider client={queryClient}><MemberBookingSnapshot /></QueryClientProvider>);
     expect(await screen.findByText("Member booking: APPROVED")).toBeInTheDocument();
@@ -1772,6 +1776,7 @@ describe("rendered administration freshness with the installed SDK cache", () =>
     await user.click(await screen.findByRole("button", { name: "Restore ticket for Alex Member" }));
     await user.click(within(screen.getByRole("dialog", { name: "Restore ticket" })).getByRole("button", { name: "Restore ticket" }));
     await waitForDialogToClose();
+    expect(screen.getByRole("group", { name: "Current attendee tickets" })).toHaveFocus();
     expect(await screen.findByRole("button", { name: "Edit ticket for Alex Member" })).toBeInTheDocument();
     expect(screen.getByText("Showing 1 of 1 attendees")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Removed tickets (1)" })).not.toBeInTheDocument();
@@ -1803,10 +1808,13 @@ describe("rendered administration freshness with the installed SDK cache", () =>
   it("closes a saved attendance edit and offers a read-only retry if bookings could not refresh", async () => {
     bookings = [booking()];
     let rejectAttendance = true;
-    vi.mocked(guestCall).mockImplementation(async (name) => {
+    vi.mocked(guestCall).mockImplementation(async (name, request) => {
       if (name === "manageTicketAttendance") {
+        const place = bookings[0].lines[0].bookingPlace!;
+        expect(request).toMatchObject({ action: "edit", version: place.attendanceVersion });
         if (rejectAttendance) throw new Error("Attendance write rejected");
-        bookings[0].lines[0].bookingPlace!.attendanceDietaryNote = "Confirmed change";
+        place.attendanceDietaryNote = "Confirmed change";
+        place.attendanceVersion += 1;
         failingRead = "ListEventBookingsForAdmin";
       }
       return { event: {}, guests: [], ticketTypes: [] } as never;
@@ -1823,9 +1831,15 @@ describe("rendered administration freshness with the installed SDK cache", () =>
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText(/Ticket saved.*already saved/)).toBeInTheDocument();
     await waitForDialogToClose();
+    expect(screen.getByRole("group", { name: "Current attendee tickets" })).toHaveFocus();
+    expect(screen.getByText("Showing 1 of 1 attendees")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Edit ticket for Alex Member")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Delete ticket for Alex Member")).not.toBeInTheDocument();
     failingRead = null;
     await user.click(screen.getByRole("button", { name: "Retry refresh" }));
     expect(await screen.findByText("Confirmed change")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit ticket for Alex Member" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Delete ticket for Alex Member" })).toBeEnabled();
     expect(vi.mocked(guestCall).mock.calls.filter(([name]) => name === "manageTicketAttendance")).toHaveLength(2);
   }, 30_000);
 
