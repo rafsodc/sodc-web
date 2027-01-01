@@ -521,6 +521,47 @@ describe("ticket attendance removal completing after leaving administration", ()
     expect(historicalOrders).toEqual(originalHistoricalOrders);
   }, 30_000);
 
+  it("keeps both confirmed deletions hidden when each admin booking refresh fails", async () => {
+    await warmViews(); await startRemoval();
+    failRemovalRefresh = true;
+    await act(async () => { releaseRemoval!(); await pendingRemoval; });
+    await screen.findByRole("button", { name: "Retry refresh" });
+    expect(queryClient.getQueryState(adminKey())?.errorUpdateCount).toBe(1);
+    expectHistoryUnchanged();
+    expect(screen.queryByLabelText(`Delete ticket for ${MEMBER_NAME}`)).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: `Delete ticket for ${RETAINED_NAME}` }));
+    const dialog = screen.getByRole("dialog", { name: "Delete ticket?" });
+    const companionRequest = {
+      eventId: EVENT_ID, id: RETAINED_LINE_ID, version: ATTENDANCE_VERSION, action: "delete",
+      attendeeName: RETAINED_NAME, dietaryNote: "Synthetic retained dietary note", ticketTypeId: guestTicket.id,
+    };
+    // Allow only this second confirmation. The default transport still rejects replays.
+    callable.mockImplementationOnce(async (name, args) => {
+      expect([name, args]).toEqual(["manageTicketAttendance", companionRequest]);
+      const place = booking.lines.find(line => line.id === RETAINED_LINE_ID)!.bookingPlace;
+      place.attendanceRemoved = true;
+      place.attendanceVersion += 1;
+      return { data: { success: true } };
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Delete ticket" }));
+    // The first warning may still be visible. Require a separate failed read.
+    await waitFor(() => expect(queryClient.getQueryState(adminKey())?.errorUpdateCount).toBe(2));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(cachedRemoval(adminKey())?.event?.bookings[0].lines).toEqual(originalBooking.lines);
+    expect(screen.queryByLabelText(`Delete ticket for ${MEMBER_NAME}`)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(`Delete ticket for ${RETAINED_NAME}`)).not.toBeInTheDocument();
+    expect(screen.getByText("No active attendee tickets in this list.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Tickets & attendees" })).toHaveFocus();
+    expect(removalCalls()).toHaveLength(2);
+    expect(removalCalls()[1]).toEqual(["manageTicketAttendance", companionRequest]);
+    expect(booking.lines.map(line => line.bookingPlace)).toEqual(originalBooking.lines.map(line =>
+      expect.objectContaining({ attendanceRemoved: true, attendanceVersion: ATTENDANCE_VERSION + 1,
+        paymentAllocations: line.bookingPlace.paymentAllocations })));
+    expect(historicalOrders).toEqual(originalHistoricalOrders);
+  }, 30_000);
+
   it("cancels the current confirmation without a write and restores its original opener", async () => {
     await warmViews();
     await move(eventManagementPath(SECTION_ID, EVENT_ID, "attendees"));

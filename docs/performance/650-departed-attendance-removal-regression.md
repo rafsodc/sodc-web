@@ -19,9 +19,10 @@ becomes available again on refresh.
 
 The record belongs to the mounted event and session. It survives changing
 tasks within that manager, consumes no draft slots and does not alter either
-query cache. After a full unmount, the next manager relies on its normal
-reads. The record is a local display rule, never a substitute for server
-authorization or version checks.
+query cache. A full unmount discards the record. If the manager reopens with
+stale cached rows, the old Delete action can appear again while the next
+read is pending or failing. A successful current read removes it. The server
+still checks authorization and rejects an obsolete attendance version.
 
 Only the confirmed dialog owner may return focus to **Tickets & attendees**
 after MUI cleanup. The heading can take programmatic focus without joining
@@ -29,6 +30,11 @@ the tab order. In the accordion layout the equivalent target is the current
 attendee group. Both targets are non-actionable. A replacement editor or a
 different active view keeps its focus. Refresh completion does not move it
 again. Cancel and Escape retain the original opener behavior.
+
+The fix covers confirmed Delete only. In review, restoring a ticket from
+Removed and pressing Enter during a slow refresh reopened the Restore
+dialog on both #779 and the original #780 head. Edit can also reopen with
+the old version. Those flows need separate follow-up.
 
 ### Regression checks
 
@@ -42,6 +48,11 @@ again. Cancel and Escape retain the original opener behavior.
   version must reappear without a second write. In a separate case, verify
   that a failed read leaves a replacement draft intact. Cancel that draft,
   return to Attendees and check that the old cached row has no Delete action.
+- Delete the two tickets in the same booking one at a time and fail each
+  admin booking read. Verify two distinct read failures, both original lines
+  still in the cache and neither stale action on screen. Check both version
+  increments, the exact writes, payment allocations and order history. The
+  second synthetic reply models removal and version advancement only.
 - In `AdministrationFreshness.test.tsx`, the accordion delete/restore fixture
   now checks the submitted version and increments it on both writes. The
   empty list must retain a usable focus target before Restore.
