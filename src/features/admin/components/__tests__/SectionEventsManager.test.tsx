@@ -224,7 +224,7 @@ describe("SectionEventsManager", () => {
     expect(screen.getByRole("dialog", { name: "Add ticket for a user" })).toBeInTheDocument();
   });
 
-  it("returns a cancelled picker restore to the original Add ticket control without writing", async () => {
+  it.each(["cancelled", "confirmed"] as const)("returns a %s picker restore to the original Add ticket control", async outcome => {
     const user = userEvent.setup();
     const booker = { id: "restore-member", firstName: "Synthetic", lastName: "Member", email: "synthetic@example.invalid", membershipStatus: generated.MembershipStatus.REGULAR, rank: null };
     const ticketType = { id: "restore-ticket", title: "Synthetic dinner", description: null, audience: generated.TicketAudience.MEMBER,
@@ -244,33 +244,47 @@ describe("SectionEventsManager", () => {
     mockGetEventsForSection({ data: { section: { id: sectionId, events: [event] } }, isLoading: false, isError: false });
     mockGetEventById({ data: { event }, isLoading: false, isError: false });
     mockEventBookings({ data: { event: { id: event.id, bookings: [booking], bookingTicketOrders: [] } }, isLoading: false, isError: false });
-    vi.mocked(guestCall).mockImplementation(async name => {
+    vi.mocked(guestCall).mockImplementation(async (name, args) => {
       if (name === "getOrganiserGuestList") return { event, guests: [], ticketTypes: [] } as never;
       if (name === "searchSectionMembers") return { members: [booker], hasMore: false } as never;
       if (name === "getManagedBookingContext") return { user: booker, ticketTypes: [ticketType], booking: {
         id: booking.id, revisionNumber: 1, approvalStatus: "APPROVED", lines: [{ ticketTypeId: ticketType.id, sortOrder: 0 }],
         accommodationRequested: false, accommodationNote: null, sitNextToUserIds: [],
       } } as never;
-      throw new Error(`Unexpected picker cancellation call: ${name}`);
+      if (name === "manageTicketAttendance" && outcome === "confirmed") {
+        expect(args).toMatchObject({ action: "restore", id: "restore-line", eventId: event.id, version: 2 });
+        // The mocked query deliberately retains the old removed row.
+        return { success: true } as never;
+      }
+      throw new Error(`Unexpected picker call: ${name}`);
     });
     render(<SectionEventsManager sectionId={sectionId} sectionName={sectionName} initialEventId={event.id} onBack={onBack} />);
     await user.click(screen.getByRole("button", { name: /^current attendee tickets$/i }));
     const opener = screen.getByRole("button", { name: /^add ticket$/i });
-    await user.click(opener);
-    const picker = await screen.findByRole("dialog", { name: "Add ticket for a user" });
-    await user.type(within(picker).getByLabelText("Booking user"), "Synthetic");
-    await user.click(await screen.findByRole("option", { name: "Synthetic Member — synthetic@example.invalid" }));
+    const selectMember = async () => {
+      await user.click(opener);
+      const picker = await screen.findByRole("dialog", { name: "Add ticket for a user" });
+      await user.type(within(picker).getByLabelText("Booking user"), "Synthetic");
+      await user.click(await screen.findByRole("option", { name: "Synthetic Member — synthetic@example.invalid" }));
+      return picker;
+    };
+    const picker = await selectMember();
     await user.click(await within(picker).findByRole("button", { name: "Restore ticket" }));
     const restore = await screen.findByRole("dialog", { name: "Restore ticket" });
     expect(screen.queryByRole("dialog", { name: "Add ticket for a user", hidden: true })).not.toBeInTheDocument();
-    await user.click(within(restore).getByRole("button", { name: "Cancel" }));
+    await user.click(within(restore).getByRole("button", { name: outcome === "cancelled" ? "Cancel" : "Restore ticket" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument());
     await waitFor(() => expect(opener).toHaveFocus());
     expect(guestCall).toHaveBeenCalledWith("getManagedBookingContext", { eventId: event.id, bookerId: booker.id });
-    expect(vi.mocked(guestCall).mock.calls.map(([name]) => name)).not.toContain("manageTicketAttendance");
+    if (outcome === "confirmed") {
+      const reopened = await selectMember();
+      await within(reopened).findByText(/Add a guest to this user's booking/);
+      expect(within(reopened).queryByRole("button", { name: "Restore ticket" })).not.toBeInTheDocument();
+    }
+    expect(vi.mocked(guestCall).mock.calls.filter(([name]) => name === "manageTicketAttendance")).toHaveLength(outcome === "cancelled" ? 0 : 1);
     expect(firebaseDataConnect.executeMutation).not.toHaveBeenCalled();
     expect(booking.lines[0].bookingPlace.attendanceRemoved).toBe(true);
-  }, 10_000);
+  }, 20_000);
 
   it("creates an organiser/club guest type through the existing three-category editor", async () => {
     const user = userEvent.setup();

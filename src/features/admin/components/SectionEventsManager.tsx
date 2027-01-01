@@ -304,6 +304,7 @@ interface TicketEditRequest {
   row: EventAttendeeTicketRow;
   action: "edit" | "delete" | "restore";
   opener: HTMLElement | null;
+  fromPicker: boolean;
   isCurrent: () => boolean;
 }
 
@@ -360,7 +361,7 @@ export default function SectionEventsManager({
   const [ticketEdit, setTicketEdit] = useState<TicketEditRequest | null>(null);
   const ticketEditOwner = useRef<TicketEditRequest | null>(null);
   const ticketEditSequence = useRef(0);
-  const confirmedDeleteId = useRef<number | null>(null);
+  const confirmedAttendanceId = useRef<number | null>(null);
   const attendeeFocusTarget = useRef<HTMLElement>(null);
   const bindAttendeeFocusTarget = useCallback((node: HTMLElement | null) => {
     attendeeFocusTarget.current = node;
@@ -370,7 +371,8 @@ export default function SectionEventsManager({
       requestId: ++ticketEditSequence.current,
       row,
       action,
-      opener: returnTo ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null),
+      fromPicker: returnTo !== undefined,
+      opener: returnTo !== undefined ? returnTo : document.activeElement instanceof HTMLElement ? document.activeElement : null,
       isCurrent: isCurrentView,
     };
     ticketEditOwner.current = request;
@@ -383,10 +385,10 @@ export default function SectionEventsManager({
     return true;
   };
   const restoreTicketEditFocus = (request: TicketEditRequest, root: HTMLDivElement | null) => {
-    // The confirmed row is gone. Never send Enter back to a destructive
-    // control, or take focus again when the refresh eventually settles.
-    const deleted = confirmedDeleteId.current === request.requestId;
-    const target = deleted ? attendeeFocusTarget.current : request.opener;
+    // After success, Enter must not act on an obsolete row. The picker's
+    // original Add ticket opener is independent of the submitted version.
+    const useHeading = confirmedAttendanceId.current === request.requestId && !request.fromPicker;
+    const target = useHeading ? attendeeFocusTarget.current : request.opener;
     if (ticketEditSequence.current !== request.requestId || ticketEditOwner.current !== null ||
       !request.isCurrent() || !target?.isConnected || target.matches(":disabled")) return;
     const doc = target.ownerDocument;
@@ -397,7 +399,7 @@ export default function SectionEventsManager({
       if (element.hidden || element.hasAttribute("inert") || element.getAttribute("aria-hidden") === "true" ||
         style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return;
     }
-    target.focus({ preventScroll: !deleted });
+    target.focus({ preventScroll: !useHeading });
   };
   const [addingUserTicket, setAddingUserTicket] = useState(false);
   const addUserOpener = useRef<HTMLElement | null>(null);
@@ -1655,26 +1657,32 @@ export default function SectionEventsManager({
       Boolean(ticketTypesEventId) && (!routeControlled || selectedEventIsKnown) && needsGuests,
     gcTime: 0,
   });
-  // A slow or failed read can leave old rows in the cache after a confirmed
-  // delete. Keep these versions local to this event and session across tasks.
-  // A restore advances the attendance version and makes the row usable again.
-  const [deletions, setDeletions] = useState<{
+  // Every confirmed attendance write advances the submitted version. Keep
+  // stale actions unavailable across tasks and failed reads for this owner.
+  const [attendanceChanges, setAttendanceChanges] = useState<{
     owner: typeof isCurrentEvent;
-    versions: ReadonlyMap<string, number>;
+    byTicket: ReadonlyMap<string, { version: number; action: TicketEditRequest["action"] }>;
   }>();
-  const deletedVersions = deletions?.owner === isCurrentEvent ? deletions.versions : undefined;
+  const confirmed = attendanceChanges?.owner === isCurrentEvent ? attendanceChanges.byTicket : undefined;
   const attendeeTickets = useMemo(
     () => [
       ...activeEventTicketRows(
         eventBookings,
         ticketOrdersById,
         seatingPreferenceUserNamesById,
-      ).filter(row => (row.attendanceVersion ?? 0) > (deletedVersions?.get(row.key) ?? -1)),
+      ).flatMap(row => {
+        const change = confirmed?.get(row.key);
+        if (!change || (row.attendanceVersion ?? 0) > change.version) return [row];
+        if (change.action === "delete") return [];
+        // Keep active attendees in totals and exports. Only the display
+        // row loses the optional id that enables Edit and Delete.
+        return [{ ...row, ticketId: undefined }];
+      }),
       ...organiserGuestTicketRows(guestReport.data?.guests ?? []),
     ],
     [
       eventBookings,
-      deletedVersions,
+      confirmed,
       seatingPreferenceUserNamesById,
       ticketOrdersById,
       guestReport.data,
@@ -1687,8 +1695,8 @@ export default function SectionEventsManager({
         ticketOrdersById,
         seatingPreferenceUserNamesById,
         "removed",
-      ),
-    [eventBookings, ticketOrdersById, seatingPreferenceUserNamesById],
+      ).filter(row => (row.attendanceVersion ?? 0) > (confirmed?.get(row.key)?.version ?? -1)),
+    [eventBookings, ticketOrdersById, seatingPreferenceUserNamesById, confirmed],
   );
   const restoreTicket = (row: EventAttendeeTicketRow) => {
     setAddingUserTicket(false);
@@ -2030,13 +2038,14 @@ export default function SectionEventsManager({
               // The callable has confirmed this request. Retire only its own
               // dialog before refresh; a new editor must keep its form/focus.
               const owned = retireTicketEdit(ticketEdit);
-              if (ticketEdit.action === "delete" && isCurrentEvent()) {
-                if (owned) confirmedDeleteId.current = ticketEdit.requestId;
-                const { key, attendanceVersion } = ticketEdit.row;
-                setDeletions(previous => {
-                  const versions = new Map(previous?.owner === isCurrentEvent ? previous.versions : undefined);
-                  versions.set(key, Math.max(versions.get(key) ?? -1, attendanceVersion ?? 0));
-                  return { owner: isCurrentEvent, versions };
+              if (isCurrentEvent()) {
+                if (owned) confirmedAttendanceId.current = ticketEdit.requestId;
+                const { key, attendanceVersion = 0 } = ticketEdit.row;
+                setAttendanceChanges(previous => {
+                  const byTicket = new Map(previous?.owner === isCurrentEvent ? previous.byTicket : undefined);
+                  if ((byTicket.get(key)?.version ?? -1) >= attendanceVersion) return previous;
+                  byTicket.set(key, { version: attendanceVersion, action: ticketEdit.action });
+                  return { owner: isCurrentEvent, byTicket };
                 });
               }
               if (!owned || !isCurrentView()) {

@@ -1,4 +1,4 @@
-# Attendee-ticket removal during navigation and refresh (#650)
+# Attendee-ticket actions during navigation and refresh (#650)
 
 ## Keyboard focus while the attendee list refreshes
 
@@ -8,20 +8,29 @@ The dialog had closed, but focus had returned to the old row's Delete button.
 The second confirmation could stay open even after the refresh removed the
 row. This was reproduced offline without submitting a second deletion.
 
-The manager now records the booking and line key and the submitted attendance
-version only after the callable confirms the deletion. It excludes that version
-and older ones from the active attendance list, including its Edit and Delete
-actions, while the read is pending or failed. Other tickets, organiser guests,
-the Removed list and financial records keep their existing data sources.
-The [attendance transaction](../../dataconnect/api/ticket-attendance.gql)
-increments the version on both delete and restore, so a later restored ticket
-becomes available again on refresh.
+After a confirmed write the manager remembers the highest submitted
+attendance version and its action for each booking and line. The
+[attendance transaction](../../dataconnect/api/ticket-attendance.gql)
+increments the version on Delete, Restore and Edit. A newer booking-list
+read with a higher attendance version enables the appropriate actions again.
+No timer or second write is needed.
+
+| Confirmed action | While the list still holds the submitted version or an older one |
+| --- | --- |
+| Delete | Omit the old active row, including Edit and Delete. |
+| Restore | Remove the stale Restore option from Removed and the Add ticket picker. |
+| Edit | Keep the attendee in the list, counts and exports. Omit the optional ticket ID on the display row so both the table and compact cards withhold Edit and Delete. |
+
+A failed booking read leaves these protections in place. **Retry refresh**
+reads again. Edited values in the list and CSV can remain out of date until
+the read succeeds. An unrelated ticket stays usable. A rejected write keeps
+the draft available for correction.
 
 The record belongs to the mounted event and session. It survives changing
 tasks within that manager, consumes no draft slots and does not alter either
 query cache. A full unmount discards the record. If the manager reopens with
-stale cached rows, the old Delete action can appear again while the next
-read is pending or failing. A successful current read removes it. The server
+stale cached rows, the old actions can appear again until a current
+read succeeds. The server
 still checks authorization and rejects an obsolete attendance version.
 
 Only the confirmed dialog owner may return focus to **Tickets & attendees**
@@ -29,14 +38,11 @@ after MUI cleanup. The heading can take programmatic focus without joining
 the tab order. In the accordion layout the equivalent target is the current
 attendee group. Both targets are non-actionable. A replacement editor or a
 different active view keeps its focus. Refresh completion does not move it
-again. Cancel and Escape retain the original opener behavior.
+again. Cancel and Escape retain the original opener behavior. A Restore
+opened through the Add ticket picker returns to the stable **Add ticket**
+button on success or cancellation.
 
-The fix covers confirmed Delete only. In review, restoring a ticket from
-Removed and pressing Enter during a slow refresh reopened the Restore
-dialog on both #779 and the original #780 head. Edit can also reopen with
-the old version. Those flows need separate follow-up.
-
-### Regression checks
+### Delete regression checks from #780
 
 - In `TicketAttendance.departedRemoval.test.tsx`, hold the admin booking read
   independently of the write. Verify that the query still holds the old row,
@@ -65,10 +71,49 @@ list. On both 1,500 and 390 CSS-pixel viewports the heading came into view
 and Tab reached Attendees. These local checks used synthetic responses and
 blocked external traffic. They establish no live or physical-device outcome.
 
+## Direct Restore and Edit during refresh (#650)
+
+The offline regression starts on merged #780 (`98258298`). It uses the
+**Restore ticket** button on Removed and the **Edit ticket** button on
+Attendees. The administrator changes both the name and dietary note. The
+test acknowledges one write, then holds the following
+`ListEventBookingsForAdmin` read. The cache still has attendance version 4.
+The synthetic attendance record has advanced to version 5, while the
+booking revision stays unchanged.
+
+Both Enter cases fail on that baseline. Focus returns to the old row action.
+Pressing Enter reopens the editor with the original values and an enabled
+submit button. It stays open after the updated booking reaches the cache
+and the list renders the change. After Edit, Delete is also available on
+the old row during the wait. The test never submits a second change.
+
+Both cases pass with the extended guard. Pressing Enter leaves focus on
+**Tickets & attendees** and no dialog opens. The comparison cases move focus to a
+companion without pressing Enter and open the fresh member editor after
+refresh. Failed-read cases check the stale cache, blocked actions and a
+read-only retry. The accordion fixtures check the submitted version and
+advance it on successful edits. The picker test deliberately retains an
+old removed row and reselects the member after Restore.
+
+Additional cases replace the pending editor with an unsaved ticket-type
+draft or retire the session before the reply. They check draft fields,
+keyboard focus, hidden alerts and, on retirement, rejection by the session
+wrapper and no late reads, refreshes, cache changes or repeated writes.
+The booking checks include the companion, allocations and historical orders.
+
+The routed jsdom cases use synthetic identity and transports. The picker
+test uses mocked hooks and callables. Separately, eight offline Chromium
+simulations exercised the local Dev-mode build with synthetic responses.
+At 1,500 and 390 CSS pixels wide, each direct action was followed by Enter
+while the read was held, then either focus on a companion or a draft in
+the companion's editor. Focus, draft contents and the saved member values
+survived refresh. Each case sent one simulated write. These checks do not
+cover a full remount, a physical phone, live authorization or real payments.
+
 ## Original departure fix in #779
 
 The remaining sections describe the original ownership work and its historical
-validation counts. Its return-to-opener rule now has the confirmed-delete
+validation counts. Its return-to-opener rule now has the confirmed-action
 exception above. The original frontend fix starts at merged #778,
 `7f693c61a608532420c95e9406542e35095433af`. It retires a completed attendance
 confirmation without closing a replacement editor. No deployment or live

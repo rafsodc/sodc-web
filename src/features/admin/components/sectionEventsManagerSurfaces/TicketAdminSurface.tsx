@@ -201,14 +201,15 @@ export function TicketAdminSurface({
   const activityPanel = <BookingAuditSection loading={loadingEventBookings} bookings={eventBookings} />;
 
   if (selectedTask) {
-    const ticketTask = selectedTask === "tickets" || selectedTask === "attendees" || selectedTask === "removed";
+    const attendanceTask = selectedTask === "attendees" || selectedTask === "removed";
+    const ticketTask = selectedTask === "tickets" || attendanceTask;
     const panels = { details: detailsPanel, tickets: ticketTypesPanel, approvals: approvalsPanel, attendees: attendeesPanel,
       removed: removedPanel, activity: activityPanel, payments: paymentsPanel };
     const taskHeading = ticketTask ? "Tickets & attendees" : ({ details: "Details", approvals: "Approvals", payments: "Payments", activity: "Activity" } as const)[selectedTask as "details" | "approvals" | "payments" | "activity"];
     return <Box sx={{ minWidth: 0 }}>
       {taskHeading && <Typography component="h2" variant="h5" sx={{ mb: 2 }}
-        ref={selectedTask === "attendees" ? attendeeFocusRef : undefined}
-        tabIndex={selectedTask === "attendees" ? -1 : undefined}>
+        ref={attendanceTask ? attendeeFocusRef : undefined}
+        tabIndex={attendanceTask ? -1 : undefined}>
         {taskHeading}
       </Typography>}
       {ticketTask && <Box sx={{ mb: 3 }}>
