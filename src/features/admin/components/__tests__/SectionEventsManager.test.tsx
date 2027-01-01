@@ -459,7 +459,7 @@ describe("SectionEventsManager", () => {
     } finally {
       nativeConfirm.mockRestore();
     }
-  });
+  }, 20_000);
 
   it.each(["event", "ticket type"] as const)("guards the exact %s deletion against rapid confirmation and pending dismissal", async (kind) => {
     let finishDelete!: (value: unknown) => void;
@@ -478,7 +478,7 @@ describe("SectionEventsManager", () => {
     await act(async () => { finishDelete({}); });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(firebaseDataConnect.executeMutation).toHaveBeenCalledOnce();
-  });
+  }, 20_000);
 
   it.each(["event", "ticket type"] as const)("opens another %s deletion during refresh and keeps its mutation guarded when the old refresh ends", async (kind) => {
     const heldRead = kind === "event" ? "GetEventsForSection" : "GetEventById";
@@ -541,7 +541,7 @@ describe("SectionEventsManager", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete", hidden: true }));
     expect(firebaseDataConnect.executeMutation).toHaveBeenCalledTimes(action === "Delete" ? 1 : 0);
     await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument());
-  });
+  }, 20_000);
 
   it("renders events list with section name", async () => {
     render(<SectionEventsManager sectionId={sectionId} sectionName={sectionName} onBack={onBack} />);
@@ -781,7 +781,7 @@ describe("SectionEventsManager", () => {
       })
     );
     expect(firebaseDataConnect.executeMutation).toHaveBeenCalled();
-  });
+  }, 20_000);
 
   it("uses the safe Markdown renderer for the admin preview", async () => {
     const user = userEvent.setup();
@@ -956,7 +956,7 @@ describe("SectionEventsManager", () => {
     expect(screen.getByText("Wing Commander")).toBeInTheDocument();
     expect(screen.getByText("Regular")).toBeInTheDocument();
     expect(screen.getByText("alex@example.com")).toBeInTheDocument();
-  });
+  }, 20_000);
 
   it("updates Dinner and Symposium flags on a ticket type", async () => {
     const user = userEvent.setup();

@@ -120,6 +120,7 @@ let releaseRemoval: (() => void) | undefined;
 let pendingRemoval: Promise<unknown> | undefined;
 let heldRemovalActivity: { refreshes: number; invalidations: number } | undefined;
 let failRemovalRefresh = false;
+let bookingRefreshGate: Promise<void> | undefined;
 const clients = new Set<QueryClient>();
 const owners = new Set<ReturnType<typeof createSessionLifecycle>>();
 const read = vi.fn();
@@ -185,6 +186,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", unexpectedFetch);
   vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(unexpectedXhr);
   clients.clear(); owners.clear(); unexpectedOperations.length = 0;
+  bookingRefreshGate = undefined;
   releaseRemoval = undefined; pendingRemoval = undefined; heldRemovalActivity = undefined; failRemovalRefresh = false; booking = newBooking(); originalBooking = copy(booking);
   queryClient = newClient(); vi.spyOn(queryClient, "invalidateQueries"); installOwner("attendance-admin");
   // Default generated preference refs and app readers share this real SDK.
@@ -197,6 +199,7 @@ beforeEach(() => {
       case "GetEventsForSection": expect(variables).toEqual({ sectionId: SECTION_ID }); data = { section: { id: SECTION_ID, events: [event] } }; break;
       case "ListEventBookingsForAdmin":
         expect(variables).toEqual({ eventId: EVENT_ID });
+        if (bookingRefreshGate) await bookingRefreshGate;
         if (failRemovalRefresh) throw new Error("Synthetic confirmed-removal refresh failed");
         data = { event: { id: EVENT_ID, bookings: [booking], bookingTicketOrders: orderStatuses() } }; break;
       case "ListTicketOrdersForAdmin": expect(variables).toEqual({ eventId: EVENT_ID }); data = { event: { id: EVENT_ID, title: EVENT_TITLE, ticketOrders: historicalOrders } }; break;
@@ -454,6 +457,111 @@ describe("ticket attendance removal completing after leaving administration", ()
     expect(isSessionCurrent(session)).toBe(true); expectWarmHistoryUnchanged();
   }, 30_000);
 
+  it("keeps Delete closed on Enter and focuses the task heading while the confirmed removal refresh is held", async () => {
+    await warmViews(); await startRemoval();
+    const user = userEvent.setup();
+    const adminReads = () => read.mock.calls.filter(([name]) => name === "ListEventBookingsForAdmin").length;
+    const before = adminReads();
+    let releaseRefresh!: () => void;
+    bookingRefreshGate = new Promise<void>(resolve => { releaseRefresh = resolve; });
+    try {
+      await act(async () => { releaseRemoval!(); await pendingRemoval; });
+      await waitFor(() => expect(adminReads()).toBe(before + 1));
+      await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument());
+      // The write is acknowledged but the real query still has its old row.
+      expect(queryClient.getQueryState(adminKey())?.fetchStatus).toBe("fetching");
+      expect(cachedRemoval(adminKey())?.event?.bookings[0].lines).toEqual(originalBooking.lines);
+      const heading = screen.getByRole("heading", { name: "Tickets & attendees" });
+      const focused = document.activeElement;
+      await user.keyboard("{Enter}");
+      expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument();
+      expect(focused).toBe(heading);
+      expect(heading).toHaveFocus();
+      expect(screen.queryByLabelText(`Delete ticket for ${MEMBER_NAME}`)).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(`Edit ticket for ${MEMBER_NAME}`)).not.toBeInTheDocument();
+      const companion = screen.getByRole("button", { name: `Edit ticket for ${RETAINED_NAME}` });
+      expect(companion).toBeEnabled();
+      companion.focus();
+      expect(companion).toHaveFocus();
+      expectHistoryUnchanged();
+    } finally {
+      await act(async () => {
+        releaseRefresh();
+        await Promise.all(vi.mocked(authoritativeDataConnect.refreshDataConnectQuery).mock.results.map(result => result.value));
+      });
+    }
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expectOnlyTargetRemoved(cachedRemoval(adminKey())?.event?.bookings[0].lines);
+    expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: `Edit ticket for ${RETAINED_NAME}` })).toHaveFocus();
+    expectWarmHistoryUnchanged();
+  }, 30_000);
+
+  it("keeps the stale ticket unavailable after a failed refresh and accepts a later restored version on read-only retry", async () => {
+    await warmViews(); await startRemoval();
+    failRemovalRefresh = true;
+    await act(async () => { releaseRemoval!(); await pendingRemoval; });
+    const retry = await screen.findByRole("button", { name: "Retry refresh" });
+    expect(cachedRemoval(adminKey())?.event?.bookings[0].lines).toEqual(originalBooking.lines);
+    expect(screen.queryByLabelText(`Delete ticket for ${MEMBER_NAME}`)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Tickets & attendees" })).toHaveFocus();
+    expectHistoryUnchanged();
+
+    // Model a separate administrator restoring the same ticket before retry.
+    // Only the authoritative read changes here, never replay the original write.
+    failRemovalRefresh = false;
+    const place = booking.lines.find(line => line.id === TARGET_LINE_ID)!.bookingPlace;
+    place.attendanceRemoved = false;
+    place.attendanceVersion = ATTENDANCE_VERSION + 2;
+    await userEvent.setup().click(retry);
+    expect(await screen.findByRole("button", { name: `Delete ticket for ${MEMBER_NAME}` })).toBeEnabled();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Retry refresh" })).not.toBeInTheDocument());
+    expect(cachedRemoval(adminKey())?.event?.bookings[0].lines).toEqual(booking.lines);
+    expect(removalCalls()).toHaveLength(1);
+    expect(historicalOrders).toEqual(originalHistoricalOrders);
+  }, 30_000);
+
+  it("keeps both confirmed deletions hidden when each admin booking refresh fails", async () => {
+    await warmViews(); await startRemoval();
+    failRemovalRefresh = true;
+    await act(async () => { releaseRemoval!(); await pendingRemoval; });
+    await screen.findByRole("button", { name: "Retry refresh" });
+    expect(queryClient.getQueryState(adminKey())?.errorUpdateCount).toBe(1);
+    expectHistoryUnchanged();
+    expect(screen.queryByLabelText(`Delete ticket for ${MEMBER_NAME}`)).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: `Delete ticket for ${RETAINED_NAME}` }));
+    const dialog = screen.getByRole("dialog", { name: "Delete ticket?" });
+    const companionRequest = {
+      eventId: EVENT_ID, id: RETAINED_LINE_ID, version: ATTENDANCE_VERSION, action: "delete",
+      attendeeName: RETAINED_NAME, dietaryNote: "Synthetic retained dietary note", ticketTypeId: guestTicket.id,
+    };
+    // Allow only this second confirmation. The default transport still rejects replays.
+    callable.mockImplementationOnce(async (name, args) => {
+      expect([name, args]).toEqual(["manageTicketAttendance", companionRequest]);
+      const place = booking.lines.find(line => line.id === RETAINED_LINE_ID)!.bookingPlace;
+      place.attendanceRemoved = true;
+      place.attendanceVersion += 1;
+      return { data: { success: true } };
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Delete ticket" }));
+    // The first warning may still be visible. Require a separate failed read.
+    await waitFor(() => expect(queryClient.getQueryState(adminKey())?.errorUpdateCount).toBe(2));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(cachedRemoval(adminKey())?.event?.bookings[0].lines).toEqual(originalBooking.lines);
+    expect(screen.queryByLabelText(`Delete ticket for ${MEMBER_NAME}`)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(`Delete ticket for ${RETAINED_NAME}`)).not.toBeInTheDocument();
+    expect(screen.getByText("No active attendee tickets in this list.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Tickets & attendees" })).toHaveFocus();
+    expect(removalCalls()).toHaveLength(2);
+    expect(removalCalls()[1]).toEqual(["manageTicketAttendance", companionRequest]);
+    expect(booking.lines.map(line => line.bookingPlace)).toEqual(originalBooking.lines.map(line =>
+      expect.objectContaining({ attendanceRemoved: true, attendanceVersion: ATTENDANCE_VERSION + 1,
+        paymentAllocations: line.bookingPlace.paymentAllocations })));
+    expect(historicalOrders).toEqual(originalHistoricalOrders);
+  }, 30_000);
+
   it("cancels the current confirmation without a write and restores its original opener", async () => {
     await warmViews();
     await move(eventManagementPath(SECTION_ID, EVENT_ID, "attendees"));
@@ -568,6 +676,10 @@ describe("ticket attendance removal completing after leaving administration", ()
     expectHistoryUnchanged();
     await userEvent.setup().click(within(replacement).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).not.toBeInTheDocument());
+    await move(eventManagementPath(SECTION_ID, EVENT_ID, "attendees"));
+    expect(await screen.findByRole("button", { name: `Delete ticket for ${RETAINED_NAME}` })).toBeEnabled();
+    expect(cachedRemoval(adminKey())?.event?.bookings[0].lines).toEqual(originalBooking.lines);
+    expect(screen.queryByLabelText(`Delete ticket for ${MEMBER_NAME}`)).not.toBeInTheDocument();
     expect(removalCalls()).toHaveLength(1);
   }, 30_000);
 

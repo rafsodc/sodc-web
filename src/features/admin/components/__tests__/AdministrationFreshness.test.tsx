@@ -1751,8 +1751,13 @@ describe("rendered administration freshness with the installed SDK cache", () =>
     bookings = [booking()];
     await executeQuery(listEventBookingsForAdminRef(context.dc, { eventId: event.id }));
     vi.mocked(guestCall).mockImplementation(async (name, request) => {
-      if (name === "manageTicketAttendance") bookings[0].lines[0].bookingPlace!.attendanceRemoved =
-        (request as Record<string, unknown>).action === "delete";
+      if (name === "manageTicketAttendance") {
+        // UpdateTicketAttendance checks and advances the version on both writes.
+        const place = bookings[0].lines[0].bookingPlace!;
+        expect(request).toMatchObject({ version: place.attendanceVersion });
+        place.attendanceRemoved = (request as Record<string, unknown>).action === "delete";
+        place.attendanceVersion += 1;
+      }
       return { event: {}, guests: [], ticketTypes: [] } as never;
     });
     render(view("event")); const user = userEvent.setup();
@@ -1761,6 +1766,7 @@ describe("rendered administration freshness with the installed SDK cache", () =>
     await user.click(within(screen.getByRole("dialog", { name: "Delete ticket?" })).getByRole("button", { name: "Delete ticket" }));
     expect(await screen.findByText("No active attendee tickets in this list.")).toBeInTheDocument();
     await waitForDialogToClose();
+    expect(screen.getByRole("group", { name: "Current attendee tickets" })).toHaveFocus();
     expect(screen.queryByRole("button", { name: "Edit ticket for Alex Member" })).not.toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Removed tickets (1)" }));
     await user.click(await screen.findByRole("button", { name: "Restore ticket for Alex Member" }));
@@ -1770,6 +1776,7 @@ describe("rendered administration freshness with the installed SDK cache", () =>
     expect(screen.getByText("Showing 1 of 1 attendees")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Removed tickets (1)" })).not.toBeInTheDocument();
     expect(vi.mocked(guestCall).mock.calls.filter(([name]) => name === "manageTicketAttendance")).toHaveLength(2);
+    expect(bookings[0].lines[0].bookingPlace!.attendanceVersion).toBe(3);
   }, 30_000);
 
   it("distinguishes a failed approval from a confirmed approval whose read failed and never replays it on refresh", async () => {
