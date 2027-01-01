@@ -33,7 +33,7 @@ import {
   Edit as EditIcon,
   ContentCopy as ContentCopyIcon,
 } from "@mui/icons-material";
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode, type RefCallback } from "react";
 import type { Guest } from "../../../guests/api";
 import { money } from "../../../guests/api";
 import { getEventWorkspaceSummary, getSettledEventPayments } from "../../utils/eventWorkspaceSummary";
@@ -77,6 +77,7 @@ import type { EventManagementTask } from "../../../../shared/navigation/sectionR
 export type EventPaymentView = "required" | "all";
 
 interface TicketAdminSurfaceProps {
+  attendeeFocusRef?: RefCallback<HTMLElement>;
   savedReviewDecisions?: Readonly<Record<string, number>>;
   organiserGuests?: Guest[];
   paymentDataUnavailable?: boolean;
@@ -129,6 +130,7 @@ interface TicketAdminSurfaceProps {
   bookingPaymentAdjustments: BookingPaymentAdjustmentAdminRow[];
 }
 export function TicketAdminSurface({
+  attendeeFocusRef,
   selectedTask, taskCollapsed, onTaskSelect, eventEditorHref, ticketEditorHref,
   taskHref, paymentView, onPaymentViewChange, onContactUnpaid, organiserGuests = [], seatingPreferenceUserNamesById, paymentDataUnavailable = false, savedReviewDecisions, settledPaymentsUnavailable = false,
   event,
@@ -204,7 +206,11 @@ export function TicketAdminSurface({
       removed: removedPanel, activity: activityPanel, payments: paymentsPanel };
     const taskHeading = ticketTask ? "Tickets & attendees" : ({ details: "Details", approvals: "Approvals", payments: "Payments", activity: "Activity" } as const)[selectedTask as "details" | "approvals" | "payments" | "activity"];
     return <Box sx={{ minWidth: 0 }}>
-      {taskHeading && <Typography component="h2" variant="h5" sx={{ mb: 2 }}>{taskHeading}</Typography>}
+      {taskHeading && <Typography component="h2" variant="h5" sx={{ mb: 2 }}
+        ref={selectedTask === "attendees" ? attendeeFocusRef : undefined}
+        tabIndex={selectedTask === "attendees" ? -1 : undefined}>
+        {taskHeading}
+      </Typography>}
       {ticketTask && <Box sx={{ mb: 3 }}>
         <Tabs value={selectedTask} aria-label="Tickets and attendees" variant="scrollable" scrollButtons="auto" allowScrollButtonsMobile>
           {([{ value: "attendees", label: "Attendees" }, { value: "tickets", label: "Ticket types" }, { value: "removed", label: "Removed" }] as const).map(({ value, label }) =>
@@ -222,7 +228,9 @@ export function TicketAdminSurface({
     <AdminAccordion title="Ticket types" onToggle={onTaskSelect ? () => onTaskSelect("tickets") : undefined}>{ticketTypesPanel}</AdminAccordion>
     <AdminAccordion title="Booking approvals" onToggle={onTaskSelect ? () => onTaskSelect("approvals") : undefined}>{approvalsPanel}</AdminAccordion>
     <AdminAccordion title="Current attendee tickets" onToggle={onTaskSelect ? () => onTaskSelect("attendees") : undefined}>
-      {attendeesPanel}
+      <Box role="group" aria-label="Current attendee tickets" ref={attendeeFocusRef} tabIndex={-1}>
+        {attendeesPanel}
+      </Box>
       {!loadingEventBookings && onManageTicket && <RemovedTicketsSection rows={removedTickets} onRestore={(row) => onManageTicket(row, "restore")} />}
     </AdminAccordion>
     <AdminAccordion title="Booking audit activity" onToggle={onTaskSelect ? () => onTaskSelect("activity") : undefined}>{activityPanel}</AdminAccordion>

@@ -360,6 +360,11 @@ export default function SectionEventsManager({
   const [ticketEdit, setTicketEdit] = useState<TicketEditRequest | null>(null);
   const ticketEditOwner = useRef<TicketEditRequest | null>(null);
   const ticketEditSequence = useRef(0);
+  const confirmedDeleteId = useRef<number | null>(null);
+  const attendeeFocusTarget = useRef<HTMLElement>(null);
+  const bindAttendeeFocusTarget = useCallback((node: HTMLElement | null) => {
+    attendeeFocusTarget.current = node;
+  }, []);
   const openTicketEdit = (row: EventAttendeeTicketRow, action: TicketEditRequest["action"], returnTo?: HTMLElement | null) => {
     const request = {
       requestId: ++ticketEditSequence.current,
@@ -378,18 +383,21 @@ export default function SectionEventsManager({
     return true;
   };
   const restoreTicketEditFocus = (request: TicketEditRequest, root: HTMLDivElement | null) => {
-    const opener = request.opener;
+    // The confirmed row is gone. Never send Enter back to a destructive
+    // control, or take focus again when the refresh eventually settles.
+    const deleted = confirmedDeleteId.current === request.requestId;
+    const target = deleted ? attendeeFocusTarget.current : request.opener;
     if (ticketEditSequence.current !== request.requestId || ticketEditOwner.current !== null ||
-      !request.isCurrent() || !opener?.isConnected || opener.matches(":disabled")) return;
-    const doc = opener.ownerDocument;
+      !request.isCurrent() || !target?.isConnected || target.matches(":disabled")) return;
+    const doc = target.ownerDocument;
     const active = doc.activeElement;
     if (active !== doc.body && active !== doc.documentElement && (!active || !root?.contains(active))) return;
-    for (let element: HTMLElement | null = opener; element; element = element.parentElement) {
+    for (let element: HTMLElement | null = target; element; element = element.parentElement) {
       const style = doc.defaultView?.getComputedStyle(element);
       if (element.hidden || element.hasAttribute("inert") || element.getAttribute("aria-hidden") === "true" ||
         style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return;
     }
-    opener.focus({ preventScroll: true });
+    target.focus({ preventScroll: !deleted });
   };
   const [addingUserTicket, setAddingUserTicket] = useState(false);
   const addUserOpener = useRef<HTMLElement | null>(null);
@@ -1647,17 +1655,26 @@ export default function SectionEventsManager({
       Boolean(ticketTypesEventId) && (!routeControlled || selectedEventIsKnown) && needsGuests,
     gcTime: 0,
   });
+  // A slow or failed read can leave old rows in the cache after a confirmed
+  // delete. Keep these versions local to this event and session across tasks.
+  // A restore advances the attendance version and makes the row usable again.
+  const [deletions, setDeletions] = useState<{
+    owner: typeof isCurrentEvent;
+    versions: ReadonlyMap<string, number>;
+  }>();
+  const deletedVersions = deletions?.owner === isCurrentEvent ? deletions.versions : undefined;
   const attendeeTickets = useMemo(
     () => [
       ...activeEventTicketRows(
         eventBookings,
         ticketOrdersById,
         seatingPreferenceUserNamesById,
-      ),
+      ).filter(row => (row.attendanceVersion ?? 0) > (deletedVersions?.get(row.key) ?? -1)),
       ...organiserGuestTicketRows(guestReport.data?.guests ?? []),
     ],
     [
       eventBookings,
+      deletedVersions,
       seatingPreferenceUserNamesById,
       ticketOrdersById,
       guestReport.data,
@@ -1887,6 +1904,7 @@ export default function SectionEventsManager({
           eventAudience={{ eventId: ticketTypesEventId, eventTitle: eventForAdmin?.title, filters: readEventAnnouncementFilters(routeLocation.search), ...(announcementTarget ? { recipientTarget: announcementTarget } : {}) }}
           onBack={() => navigate(eventManagementPath(sectionId, ticketTypesEventId, "overview"))} /></DeferredPanel>}
         {(!routeControlled || (task !== "details" && task !== "overview" && !announcing && task !== "guests")) && <TicketAdminSurface
+          attendeeFocusRef={bindAttendeeFocusTarget}
           selectedTask={routeControlled ? task : undefined}
           taskCollapsed={searchParams.get("collapsed") === "1"}
           taskHref={(selected) => eventManagementPath(sectionId, ticketTypesEventId, selected)}
@@ -2012,6 +2030,15 @@ export default function SectionEventsManager({
               // The callable has confirmed this request. Retire only its own
               // dialog before refresh; a new editor must keep its form/focus.
               const owned = retireTicketEdit(ticketEdit);
+              if (ticketEdit.action === "delete" && isCurrentEvent()) {
+                if (owned) confirmedDeleteId.current = ticketEdit.requestId;
+                const { key, attendanceVersion } = ticketEdit.row;
+                setDeletions(previous => {
+                  const versions = new Map(previous?.owner === isCurrentEvent ? previous.versions : undefined);
+                  versions.set(key, Math.max(versions.get(key) ?? -1, attendanceVersion ?? 0));
+                  return { owner: isCurrentEvent, versions };
+                });
+              }
               if (!owned || !isCurrentView()) {
                 await refreshEventAdministration();
                 return;

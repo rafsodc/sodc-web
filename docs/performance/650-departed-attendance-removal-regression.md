@@ -1,6 +1,64 @@
-# Attendee-ticket removal completing after departure (#650)
+# Attendee-ticket removal during navigation and refresh (#650)
 
-This frontend fix starts at merged #778,
+## Keyboard focus while the attendee list refreshes
+
+On merged #779 (`69cdc2f9`), an administrator who stayed on Attendees
+could reopen **Delete ticket?** with Enter after a successful deletion.
+The dialog had closed, but focus had returned to the old row's Delete button.
+The second confirmation could stay open even after the refresh removed the
+row. This was reproduced offline without submitting a second deletion.
+
+The manager now records the booking and line key and the submitted attendance
+version only after the callable confirms the deletion. It excludes that version
+and older ones from the active attendance list, including its Edit and Delete
+actions, while the read is pending or failed. Other tickets, organiser guests,
+the Removed list and financial records keep their existing data sources.
+The [attendance transaction](../../dataconnect/api/ticket-attendance.gql)
+increments the version on both delete and restore, so a later restored ticket
+becomes available again on refresh.
+
+The record belongs to the mounted event and session. It survives changing
+tasks within that manager, consumes no draft slots and does not alter either
+query cache. After a full unmount, the next manager relies on its normal
+reads. The record is a local display rule, never a substitute for server
+authorization or version checks.
+
+Only the confirmed dialog owner may return focus to **Tickets & attendees**
+after MUI cleanup. The heading can take programmatic focus without joining
+the tab order. In the accordion layout the equivalent target is the current
+attendee group. Both targets are non-actionable. A replacement editor or a
+different active view keeps its focus. Refresh completion does not move it
+again. Cancel and Escape retain the original opener behavior.
+
+### Regression checks
+
+- In `TicketAttendance.departedRemoval.test.tsx`, hold the admin booking read
+  independently of the write. Verify that the query still holds the old row,
+  press Enter at the actual focus target and check for any dialog, including
+  hidden ones. Check the heading, the absent stale actions and the usable
+  companion. Move focus to the companion before releasing the read and verify
+  that focus, the single write and historical transactions survive.
+- Fail that read and retry after a synthetic external restore. The newer
+  version must reappear without a second write. In a separate case, verify
+  that a failed read leaves a replacement draft intact. Cancel that draft,
+  return to Attendees and check that the old cached row has no Delete action.
+- In `AdministrationFreshness.test.tsx`, the accordion delete/restore fixture
+  now checks the submitted version and increments it on both writes. The
+  empty list must retain a usable focus target before Restore.
+
+Offline Chromium reproduced the stale confirmation on the original Dev
+bundle at three desktop delays (100, 380 and 1,200 ms) and one narrow-screen
+delay (380 ms). All four cases kept the dialog closed with the fix. Additional
+checks included removing the last ticket and scrolling far down a 22-row
+list. On both 1,500 and 390 CSS-pixel viewports the heading came into view
+and Tab reached Attendees. These local checks used synthetic responses and
+blocked external traffic. They establish no live or physical-device outcome.
+
+## Original departure fix in #779
+
+The remaining sections describe the original ownership work and its historical
+validation counts. Its return-to-opener rule now has the confirmed-delete
+exception above. The original frontend fix starts at merged #778,
 `7f693c61a608532420c95e9406542e35095433af`. It retires a completed attendance
 confirmation without closing a replacement editor. No deployment or live
 business action is included.
